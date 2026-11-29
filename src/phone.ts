@@ -22,7 +22,7 @@ type Pending = { uid: number; hash: string; hint: string; code: string };
 /** Leerzeichen, Bindestriche, Klammern, Schrägstriche raus; 00 → +, führende 0 → +49; dann nur +<8–15 Ziffern>. */
 export const Phone = z
   .string("Handynummer fehlt")
-  .transform((s) => s.replace(/[\s\-()/]/g, "").replace(/^00/, "+").replace(/^0/, "+49"))
+  .transform((s) => s.replace(/\(0\)/g, "").replace(/[\s\-()/]/g, "").replace(/^00/, "+").replace(/^0/, "+49"))
   .pipe(z.string().regex(/^\+\d{8,15}$/, "Ungültige Handynummer"));
 
 const hmac = (ctx: Ctx, s: string) => createHmac("sha256", ctx.secret).update(s).digest("base64url");
@@ -41,8 +41,8 @@ const taken = () => new UserError("Diese Nummer ist bereits bei einem anderen Ko
 export async function requestPhoneCode(ctx: Ctx, user: User, phone: unknown) {
   const number = Phone.parse(phone);
   const p = { uid: user.id, hash: phoneHash(ctx, number), hint: number.slice(-2) };
+  ctx.limit(`phone-code:${user.id}`, 3, HOUR); // vor der Prüfung: sonst ließe sich unbegrenzt abfragen, welche Nummern vergeben sind
   if ((await otherActive(ctx, user, p.hash)).length) throw taken();
-  ctx.limit(`phone-code:${user.id}`, 3, HOUR);
   ctx.limit(`phone-code:${p.hash}`, 3, HOUR); // auch über mehrere Konten keine SMS-Flut an eine Nummer
   const code = String(randomInt(1_000_000)).padStart(6, "0");
   await ctx.sms(number, `Dein Bestätigungscode für Handwerkertermine: ${code} (10 Min. gültig)`);

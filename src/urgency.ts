@@ -39,6 +39,8 @@ export function scoreOf(ratings: Rating[]) {
 /** Ein offener Einspruch setzt die Bewertung nur so lange aus – entscheidet der Handwerker nicht, zählt sie danach wieder. */
 export const APPEAL_PERIOD = 7 * DAY;
 export const appealDeadline = (appealedAt: Date) => new Date(appealedAt.getTime() + APPEAL_PERIOD);
+/** Einsprüche, die vor diesem Zeitpunkt eingelegt wurden, sind zum Zeitpunkt `now` abgelaufen. */
+export const appealCutoff = (now: Date) => new Date(now.getTime() - APPEAL_PERIOD);
 
 /** NAHTSTELLE (Agent frist): SQL-Bedingung, welche Bewertungen zum Zeitpunkt `now` zählen. */
 export function ratingCounts(now: Date): SQL {
@@ -46,7 +48,7 @@ export function ratingCounts(now: Date): SQL {
   return or(
     isNull(requests.appeal),
     eq(requests.appeal, "bestaetigt"),
-    and(eq(requests.appeal, "offen"), lte(requests.appealedAt, new Date(now.getTime() - APPEAL_PERIOD))),
+    and(eq(requests.appeal, "offen"), lte(requests.appealedAt, appealCutoff(now))),
   )!;
 }
 

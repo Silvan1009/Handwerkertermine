@@ -5,7 +5,7 @@ import type { Ctx } from "./context";
 import type { Db } from "./db";
 import { CATEGORIES, RATINGS, images, options, requests, users } from "./db/schema";
 import { CATEGORY_LABELS, paged } from "./availability";
-import { APPEALABLE, APPEAL_PERIOD, LOCK_HINT, RATING_LABELS, RESTRICTED, appealDeadline, standingOf } from "./urgency";
+import { APPEALABLE, LOCK_HINT, RATING_LABELS, RESTRICTED, appealCutoff, appealDeadline, standingOf } from "./urgency";
 import { conditionsFor } from "./pricing";
 import { UserError } from "./errors";
 import { DAY } from "./ratelimit";
@@ -246,7 +246,7 @@ export async function notifyExpiredAppeals(ctx: Ctx, now = new Date()) {
     where: and(
       eq(requests.appeal, "offen"),
       isNull(requests.appealNotifiedAt),
-      lte(requests.appealedAt, new Date(now.getTime() - APPEAL_PERIOD)), // dieselbe Grenze wie ratingCounts
+      lte(requests.appealedAt, appealCutoff(now)), // dieselbe Grenze wie ratingCounts
     ),
     with: { customer: true, craftsman: true },
   });
@@ -260,7 +260,7 @@ export async function notifyExpiredAppeals(ctx: Ctx, now = new Date()) {
       .returning();
     if (!claimed) continue;
     done++;
-    const { locked } = await standingOf(ctx, req.customerId, now);
+    const locked = !req.customer.deletedAt && (await standingOf(ctx, req.customerId, now)).locked; // gelöschter Kunde bekommt keine Mail
     const rating = req.urgencyRating ? RATING_LABELS[req.urgencyRating] : "";
     const subject = "Einspruchsfrist abgelaufen – die Bewertung zählt wieder";
     // „user“ ist hier die jeweils andere Seite: notifyOther schreibt an den Rest der Anfrage
