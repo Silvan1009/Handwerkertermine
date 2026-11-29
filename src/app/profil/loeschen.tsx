@@ -4,7 +4,7 @@ import { deleteAccountAction } from "./loeschen-actions";
 /** Abschnitt „Konto löschen“: Bestätigung durch Eintippen von LÖSCHEN – ohne Client-Komponente. */
 export function LoeschenSection({ user }: { user: User }) {
   return (
-    <form action={deleteAccountAction} aria-label="Konto löschen">
+    <form action={deleteAccountAction} aria-label="Konto löschen" className="card">
       <h3>🗑️ Konto löschen</h3>
       <p>
         <small>
@@ -13,8 +13,11 @@ export function LoeschenSection({ user }: { user: User }) {
           beim Gegenüber als „Gelöschtes Konto“ sichtbar. Das kann nicht rückgängig gemacht werden.
         </small>
       </p>
-      <label>Zur Bestätigung <b>LÖSCHEN</b> eintippen<br /><input name="confirm" required autoComplete="off" /></label>{" "}
-      <button>Konto endgültig löschen</button>
+      <label className="feld">
+        <span>Zur Bestätigung <b>LÖSCHEN</b> eintippen</span>
+        <input name="confirm" required autoComplete="off" />
+      </label>
+      <button className="danger">Konto endgültig löschen</button>
     </form>
   );
 }

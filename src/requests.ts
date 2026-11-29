@@ -54,6 +54,17 @@ export function statusOf(r: { cancelledAt: Date | null; chosenOptionId: number |
   return "wartet auf Vorschlag";
 }
 
+/** Wer ist beim Termin am Zug? Annehmen kann nur die Gegenseite; ohne offenen Vorschlag ist der Handwerker dran. */
+export function turnOf(
+  r: { craftsmanId: number; cancelledAt: Date | null; chosenOptionId: number | null; options: { proposedById: number; rejected: boolean }[] },
+  userId: number,
+): "du" | "gegenseite" | null {
+  if (r.cancelledAt || r.chosenOptionId) return null;
+  const open = r.options.filter((o) => !o.rejected);
+  const mine = open.length ? open.some((o) => o.proposedById !== userId) : r.craftsmanId === userId;
+  return mine ? "du" : "gegenseite";
+}
+
 const RequestInput = z.object({
   craftsmanId: z.coerce.number().int(),
   description: z.string().trim().min(1, "Beschreibung fehlt").max(2000),

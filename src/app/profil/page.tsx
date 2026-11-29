@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { openFlash } from "../../accounts";
 import { currentUser } from "../../auth";
 import { ctx } from "../../context";
+import { Flash, Nav } from "../ui";
 import { profileAction } from "./actions";
 import { LoeschenSection } from "./loeschen";
 import { TelefonSection } from "./telefon";
@@ -17,31 +18,30 @@ export default async function Profil({ searchParams }: { searchParams: Promise<{
 
   return (
     <>
+      <Nav user={user} path="/profil" />
       <p><a href="/">‹ Zur Startseite</a></p>
       <h2>👤 Profil</h2>
-      {f && <p>{f.kind === "error" ? "❌" : "✅"} {f.text}</p>}
+      <Flash f={f} />
       <p>
         E-Mail: <b>{user.email}</b> · Rolle: <b>{isCraftsman ? "Handwerker" : "Kunde"}</b>
         <br />
         <small>E-Mail und Rolle können nicht geändert werden.</small>
       </p>
-      <form action={profileAction} aria-label="Profil">
-        <label>Name / Firma<br /><input name="name" defaultValue={user.name} required maxLength={100} /></label>
-        <br />
+      <div className="split">
+      <form action={profileAction} aria-label="Profil" className="card">
+        <label className="feld">Name / Firma<input name="name" defaultValue={user.name} required maxLength={100} /></label>
         {isCraftsman && (
-          <>
-            <label>Gewerk<br /><input name="trade" defaultValue={user.trade ?? ""} required maxLength={100} /></label>
-            <br />
-          </>
+          <label className="feld">Gewerk<input name="trade" defaultValue={user.trade ?? ""} required maxLength={100} /></label>
         )}
-        <label>PLZ{!isCraftsman && " (optional)"}<br /><input name="plz" defaultValue={user.plz ?? ""} inputMode="numeric" maxLength={5} placeholder="z. B. 80331" /></label>
-        <br />
-        <label>Ort{!isCraftsman && " (optional)"}<br /><input name="ort" defaultValue={user.ort ?? ""} maxLength={100} /></label>
-        <br />
-        <button>Speichern</button>
+        <label className="feld">PLZ{!isCraftsman && " (optional)"}<input name="plz" defaultValue={user.plz ?? ""} inputMode="numeric" maxLength={5} placeholder="z. B. 80331" /></label>
+        <label className="feld">Ort{!isCraftsman && " (optional)"}<input name="ort" defaultValue={user.ort ?? ""} maxLength={100} /></label>
+        <button className="primary">Speichern</button>
       </form>
-      <TelefonSection user={user} />
-      <LoeschenSection user={user} />
+      <div>
+        <TelefonSection user={user} />
+        <LoeschenSection user={user} />
+      </div>
+      </div>
     </>
   );
 }

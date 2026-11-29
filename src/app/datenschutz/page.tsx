@@ -5,7 +5,7 @@ export const metadata = { title: "Datenschutz – Handwerkertermine" };
 /** Verständliche Datenschutz-Hinweise – statisch, ohne Login. */
 export default function Datenschutz() {
   return (
-    <>
+    <div className="prosa">
       <h2>🔒 Datenschutz</h2>
       <p><b>Entwurf:</b> Diese Seite erklärt in einfachen Worten, was die App mit deinen Daten macht. Sie ist keine Rechtsberatung und
         ersetzt keine geprüfte Datenschutzerklärung.</p>
@@ -75,6 +75,6 @@ export default function Datenschutz() {
       </ul>
 
       <p><a href="/">Zurück zur App</a></p>
-    </>
+    </div>
   );
 }

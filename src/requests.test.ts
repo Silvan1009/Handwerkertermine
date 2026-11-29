@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Ctx } from "./context";
 import { users } from "./db/schema";
 import { eq } from "drizzle-orm";
-import { chooseOption, createRequest, listRequests, loadImage, proposeOption, rateUrgency, rejectOptions, statusOf, type User } from "./requests";
+import { chooseOption, createRequest, listRequests, loadImage, proposeOption, rateUrgency, rejectOptions, statusOf, turnOf, type User } from "./requests";
 import { testCtx } from "./test-ctx";
 import { standingOf } from "./urgency";
 
@@ -238,5 +238,33 @@ describe("Fotos", () => {
     expect((await listRequests(ctx, kunde, 1)).length).toBe(0);
     await mitFotos([]);
     expect((await listRequests(ctx, kunde))[0].images).toEqual([]);
+  });
+});
+
+describe("turnOf: wer ist beim Termin am Zug?", () => {
+  const KUNDE = 1, HW = 2;
+  const o = (proposedById: number, rejected = false) => ({ proposedById, rejected });
+  const r = (options: ReturnType<typeof o>[], extra: { cancelledAt?: Date; chosenOptionId?: number } = {}) => ({
+    craftsmanId: HW, cancelledAt: null, chosenOptionId: null, options, ...extra,
+  });
+  const beide = (x: ReturnType<typeof r>) => ({ kunde: turnOf(x, KUNDE), handwerker: turnOf(x, HW) });
+
+  it("niemand, wenn storniert oder bestätigt", () => {
+    expect(beide(r([o(HW)], { cancelledAt: now }))).toEqual({ kunde: null, handwerker: null });
+    expect(beide(r([o(HW)], { chosenOptionId: 7 }))).toEqual({ kunde: null, handwerker: null });
+  });
+
+  it("ein offener Vorschlag macht die Gegenseite zum Zug", () => {
+    expect(beide(r([o(HW)]))).toEqual({ kunde: "du", handwerker: "gegenseite" });
+    expect(beide(r([o(KUNDE)]))).toEqual({ kunde: "gegenseite", handwerker: "du" });
+  });
+
+  it("offene Vorschläge beider Seiten: beide können annehmen", () => {
+    expect(beide(r([o(HW), o(KUNDE)]))).toEqual({ kunde: "du", handwerker: "du" });
+  });
+
+  it("ohne offenen Vorschlag (neu oder alles abgelehnt) ist der Handwerker dran", () => {
+    expect(beide(r([]))).toEqual({ kunde: "gegenseite", handwerker: "du" });
+    expect(beide(r([o(HW, true), o(KUNDE, true)]))).toEqual({ kunde: "gegenseite", handwerker: "du" });
   });
 });

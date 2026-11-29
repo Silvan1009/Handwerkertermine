@@ -4,6 +4,7 @@ import { currentUser } from "../../auth";
 import { calendarItems, type CalendarItem } from "../../calendar";
 import { ctx } from "../../context";
 import { TZ, dayKey, dayRange, formatLocal } from "../../time";
+import { Flash, Nav } from "../ui";
 import * as a from "./actions";
 
 export const dynamic = "force-dynamic";
@@ -32,8 +33,6 @@ function span(i: CalendarItem, [s, e]: [Date, Date]) {
   const to = i.end > e ? formatLocal(i.end) : i.end.getTime() === e.getTime() ? "24:00" : hm(i.end);
   return `${from}–${to}`;
 }
-
-const cell = { display: "block", minHeight: 44, padding: 2, border: "1px solid #ccc", color: "inherit", textDecoration: "none" };
 
 export default async function Kalender({ searchParams }: { searchParams: Promise<{ monat?: string; tag?: string; flash?: string }> }) {
   const user = await currentUser();
@@ -70,15 +69,18 @@ export default async function Kalender({ searchParams }: { searchParams: Promise
 
   return (
     <>
+      <Nav user={user} path="/kalender" />
       <h2>📅 Kalender</h2>
-      {f && <p>{f.kind === "error" ? "❌" : "✅"} {f.text}</p>}
+      <Flash f={f} />
 
-      <p style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+      <div className="split">
+      <div>
+      <p className="monatswahl">
         <a href={`/kalender?monat=${addMonths(monat, -1)}&tag=${tag}`} aria-label="Vorheriger Monat">‹ zurück</a>
         <b>{monthLabel}</b>
         <a href={`/kalender?monat=${addMonths(monat, 1)}&tag=${tag}`} aria-label="Nächster Monat">vor ›</a>
       </p>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 2, fontSize: 13, textAlign: "center" }}>
+      <div className="monat">
         {WEEKDAYS.map((w) => <b key={w}>{w}</b>)}
         {Array.from({ length: lead }, (_, i) => <span key={`leer${i}`} />)}
         {days.map((d) => {
@@ -90,11 +92,13 @@ export default async function Kalender({ searchParams }: { searchParams: Promise
               key={d}
               href={`/kalender?tag=${d}`}
               data-tag={d}
-              style={{ ...cell, background: d === tag ? "#def" : undefined, borderColor: d === heute ? "#06c" : "#ccc", fontWeight: d === heute ? "bold" : undefined }}
+              className={[full && "voll", d === heute && "heute"].filter(Boolean).join(" ") || undefined}
+              aria-current={d === tag ? "date" : undefined}
+              aria-label={full ? `${Number(d.slice(8))}., ${n}/${max} Termine, voll${blocked ? ", blockiert" : ""}` : undefined}
             >
               {Number(d.slice(8))}
               <br />
-              <small style={{ color: full ? "#b00" : undefined }}>{max != null ? `${n}/${max}` : n || ""}</small>
+              <small>{max != null ? `${n}/${max}` : n || ""}</small>
               {blocked && "🚫"}
             </a>
           );
@@ -102,57 +106,70 @@ export default async function Kalender({ searchParams }: { searchParams: Promise
       </div>
       <p><small>Zahl = Termine (App + extern){max != null && " / max. pro Tag"} · 🚫 = blockiert · <a href="/kalender">Heute</a></small></p>
 
+      </div>
+
+      <div>
       <h3>{tagLabel}</h3>
       {dayItems.length === 0 && <p>Keine Einträge.</p>}
       <ul id="eintraege">
         {dayItems.map((i) => (
           <li key={i.kind === "app" ? `a${i.requestId}` : `e${i.entryId}`}>
-            {ICONS[i.kind]} {span(i, tagRange)} {i.title}
+            <span>{ICONS[i.kind]} {span(i, tagRange)} {i.title}</span>
             {i.kind !== "app" && (
-              <form action={a.deleteEntryAction} style={{ display: "inline" }}>
+              <form action={a.deleteEntryAction}>
                 {hidden}
-                <input type="hidden" name="entryId" value={i.entryId} /> <button>Löschen</button>
+                <input type="hidden" name="entryId" value={i.entryId} />
+                <button className="danger kompakt">Löschen</button>
               </form>
             )}
           </li>
         ))}
       </ul>
 
-      <form action={a.externAction} aria-label="Externer Termin">
+      <form action={a.externAction} aria-label="Externer Termin" className="card">
         <h3>📒 Externer Termin</h3>
         <small>Termine, die nicht über die App vergeben wurden – sie zählen für „Termine pro Tag“.</small>
-        <br />
         {hidden}
-        <input type="time" name="von" defaultValue="08:00" required aria-label="von" /> bis{" "}
-        <input type="time" name="bis" defaultValue="10:00" required aria-label="bis" />
-        <br />
-        <input name="title" placeholder="Titel (nur für dich sichtbar)" maxLength={200} aria-label="Titel" />{" "}
-        <button>Termin eintragen</button>
+        <div className="felder">
+          <label className="feld">von<input type="time" name="von" defaultValue="08:00" required /></label>
+          <label className="feld">bis<input type="time" name="bis" defaultValue="10:00" required /></label>
+        </div>
+        <label className="feld">Titel (nur für dich sichtbar)<input name="title" maxLength={200} /></label>
+        <button className="primary">Termin eintragen</button>
       </form>
 
-      <form action={a.blockerAction} aria-label="Blocker">
+      <form action={a.blockerAction} aria-label="Blocker" className="card">
         <h3>🚫 Blocker</h3>
         <small>In blockierten Zeiten können keine App-Termine vereinbart werden.</small>
-        <br />
         {hidden}
-        <select name="art" defaultValue="ganz" aria-label="Zeitraum">
-          <option value="ganz">Ganzer Tag</option>
-          <option value="vormittag">Vormittag (08–12 Uhr)</option>
-          <option value="nachmittag">Nachmittag (12–18 Uhr)</option>
-          <option value="eigene">Eigene Uhrzeit:</option>
-        </select>{" "}
-        <input type="time" name="von" aria-label="von" /> bis <input type="time" name="bis" aria-label="bis" />
-        <br />
-        <input name="title" placeholder="Grund (optional)" maxLength={200} aria-label="Grund" /> <button>Blocker eintragen</button>
+        <label className="feld">
+          Zeitraum
+          <select name="art" defaultValue="ganz">
+            <option value="ganz">Ganzer Tag</option>
+            <option value="vormittag">Vormittag (08–12 Uhr)</option>
+            <option value="nachmittag">Nachmittag (12–18 Uhr)</option>
+            <option value="eigene">Eigene Uhrzeit:</option>
+          </select>
+        </label>
+        <div className="felder">
+          <label className="feld">von<input type="time" name="von" /></label>
+          <label className="feld">bis<input type="time" name="bis" /></label>
+        </div>
+        <label className="feld">Grund (optional)<input name="title" maxLength={200} /></label>
+        <button>Blocker eintragen</button>
       </form>
 
-      <form action={a.maxPerDayAction} aria-label="Termine pro Tag">
+      <form action={a.maxPerDayAction} aria-label="Termine pro Tag" className="card">
         <h3>Termine pro Tag</h3>
         {hidden}
-        Höchstens{" "}
-        <input type="number" name="maxPerDay" min={1} max={50} defaultValue={max ?? ""} placeholder="unbegrenzt" aria-label="Termine pro Tag" style={{ width: "8em" }} />{" "}
-        Termine (App + extern) pro Tag, leer = unbegrenzt <button>Speichern</button>
+        <label className="feld">
+          Höchstens so viele Termine (App + extern) pro Tag, leer = unbegrenzt
+          <input type="number" name="maxPerDay" min={1} max={50} defaultValue={max ?? ""} placeholder="unbegrenzt" aria-label="Termine pro Tag" />
+        </label>
+        <button>Speichern</button>
       </form>
+      </div>
+      </div>
     </>
   );
 }

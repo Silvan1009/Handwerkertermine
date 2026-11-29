@@ -1,0 +1,188 @@
+/*
+  Gestaltung: pragmatisch wie ein Handwerker – Seite öffnen, sehen, was zu tun ist, erledigen.
+  Gelesen wird draußen bei Tageslicht und abends am Schreibtisch: hell, kontrastreich, klare Kanten.
+  - Blau (Blaumann): Kopf, Navigation, Hauptknöpfe, Links.
+  - Gelb: ausschließlich für „Termin: du bist dran“.
+  - Grün und Rot: nur Zustände (bestätigt, Fehler, Tag voll, Löschen/Stornieren). Zustände stehen immer auch als Text da.
+  - Knöpfe: .primary (Hauptaktion), ohne Klasse (normal), .danger (gefährlich).
+  - Systemschrift, 6 px Radius, 1-px-Rahmen, keine Schatten als Zierde, keine Verläufe, keine Animationen.
+  - Bedienelemente mindestens 48 px hoch. Ein Umbruch bei 48 rem: darunter eine Spalte, darüber zwei.
+*/
+:root {
+  color-scheme: light;
+  --blau: #1f4480;
+  --blau-dunkel: #15305c;
+  --blau-hell: #e4ecf8;
+  --gelb: #ffd23f;
+  --grund: #eef1f5;
+  --karte: #fff;
+  --text: #16202e;
+  --leise: #46546a;
+  --linie: #c5cdd9;
+  --feld: #6b7789;
+  --grau-hell: #e1e6ed;
+  --gruen: #145c33;
+  --gruen-hell: #e2f2e8;
+  --rot: #9c1c17;
+  --rot-hell: #fbe8e7;
+  --radius: 6px;
+}
+
+* { box-sizing: border-box; }
+html { background: var(--grund); }
+body {
+  margin: 0;
+  color: var(--text);
+  font: 1rem/1.5 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+body > header, main, body > footer { max-width: 72rem; margin: 0 auto; padding: 0 1rem; }
+main { padding-bottom: 3rem; }
+/* Farbfläche über die volle Fensterbreite, ohne dass etwas über den Rand ragt */
+body > header, .nav { background: var(--blau); box-shadow: 0 0 0 100vmax var(--blau); clip-path: inset(0 -100vmax); }
+body > header h1 { margin: 0; font-size: 1.125rem; }
+body > header a { display: block; padding: 0.75rem 0; color: #fff; text-decoration: none; }
+body > footer { border-top: 1px solid var(--linie); padding-top: 1rem; padding-bottom: 2rem; font-size: 0.875rem; }
+body > footer a { display: inline-block; padding: 0.5rem 0; }
+
+h2, h3 { line-height: 1.25; text-wrap: balance; }
+h2 { margin: 1.5rem 0 0.75rem; font-size: 1.375rem; }
+h3 { margin: 1.25rem 0 0.5rem; font-size: 1.125rem; }
+p { margin: 0.5rem 0; }
+ul { padding-left: 1.25rem; }
+small { color: var(--leise); font-size: 0.875rem; }
+a { color: var(--blau); text-underline-offset: 0.15em; }
+a:hover { color: var(--blau-dunkel); text-decoration-thickness: 2px; }
+::selection { background: var(--blau); color: #fff; }
+:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
+body > header :focus-visible, .nav :focus-visible { outline-color: #fff; outline-offset: -3px; }
+.nav a[aria-current="page"]:focus-visible { outline-color: var(--text); }
+[id] { scroll-margin-top: 5rem; }
+
+/* ---------- Formulare ---------- */
+label { font-weight: 600; }
+input, select, textarea { font: inherit; color: inherit; max-width: 100%; }
+input, select, textarea {
+  min-height: 3rem;
+  padding: 0.5rem 0.75rem;
+  background: var(--karte);
+  border: 1px solid var(--feld);
+  border-radius: var(--radius);
+  caret-color: var(--blau);
+  font-weight: 400;
+}
+textarea { width: 100%; min-height: 7rem; resize: vertical; }
+input::placeholder, textarea::placeholder { color: #566274; opacity: 1; }
+input[type="radio"] { width: 1.5rem; height: 1.5rem; min-height: 0; margin: 0; accent-color: var(--blau); }
+input[type="file"] { width: 100%; padding: 0; border: 0; background: none; }
+button, input[type="file"]::file-selector-button {
+  max-width: 100%;
+  min-height: 3rem;
+  padding: 0.5rem 1.25rem;
+  background: var(--karte);
+  border: 1px solid var(--blau);
+  border-radius: var(--radius);
+  color: var(--blau);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+input[type="file"]::file-selector-button { margin-right: 0.75rem; }
+button:hover, input[type="file"]::file-selector-button:hover { background: var(--blau-hell); }
+button:active { background: var(--grau-hell); }
+button.primary { background: var(--blau); color: #fff; }
+button.primary:hover { background: var(--blau-dunkel); }
+button.primary:active { background: var(--text); }
+button.danger { border-color: var(--rot); color: var(--rot); }
+button.danger:hover { background: var(--rot-hell); }
+
+/* Beschriftung über dem Feld; Felder rücken nebeneinander, sobald Platz ist */
+.feld { display: flex; flex-direction: column; gap: 0.25rem; margin: 0.75rem 0; min-width: 0; }
+.felder { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); gap: 0.75rem; align-items: end; margin: 0.75rem 0; }
+.felder > .feld { margin: 0; }
+.regel { display: grid; grid-template-columns: minmax(0, 1fr) 5.5rem; gap: 0.5rem; }
+.knoepfe { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0.75rem 0; }
+.frage { flex-basis: 100%; font-weight: 600; }
+/* „Gewerk“ nur bei der Registrierung als Handwerker */
+.register:not(:has(option[value="handwerker"]:checked)) .nur-handwerker { display: none; }
+
+/* ---------- Bausteine ---------- */
+.card { margin: 1rem 0; padding: 1rem; background: var(--karte); border: 1px solid var(--linie); border-radius: var(--radius); }
+/* Server-Action-Formulare beginnen mit einem unsichtbaren Feld von Next */
+.card > :first-child, .card > input[type="hidden"]:first-child + * { margin-top: 0; }
+.card > :last-child { margin-bottom: 0; }
+.split { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 1.5rem; align-items: start; }
+.split > * { min-width: 0; }
+.split > div > :first-child:not(.card) { margin-top: 0; }
+.flash { padding: 0.75rem 1rem; border: 1px solid var(--blau); border-radius: var(--radius); background: var(--blau-hell); font-weight: 600; }
+.flash.error { border-color: var(--rot); background: var(--rot-hell); color: var(--rot); }
+.pager { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; }
+.pager a { padding: 0.75rem 0; }
+
+/* ---------- Navigation ---------- */
+.nav { position: sticky; top: 0; z-index: 1; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0.25rem; margin: 0 -0.5rem; padding-bottom: 0.25rem; }
+.nav a { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 3.25rem; padding: 0.25rem; border-radius: var(--radius); color: #fff; font-size: 0.8125rem; font-weight: 600; line-height: 1.2; text-align: center; text-decoration: none; }
+.nav a:hover { background: var(--blau-dunkel); color: #fff; }
+.nav a[aria-current="page"] { background: var(--karte); color: var(--blau); }
+.who { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; margin: 0.75rem 0; }
+
+/* ---------- Anfragekarte ---------- */
+.card > .turn { margin: -1rem -1rem 1rem; padding: 0.625rem 1rem; border-radius: 5px 5px 0 0; background: var(--grau-hell); font-weight: 700; }
+.card > .turn.du { background: var(--gelb); color: var(--text); font-size: 1.125rem; }
+.titel { margin-top: 0; }
+.beschreibung { max-width: 70ch; font-size: 1.0625rem; white-space: pre-line; }
+.fotos { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.fotos img { display: block; width: 96px; height: 96px; object-fit: cover; border: 1px solid var(--linie); border-radius: var(--radius); }
+.termine { margin: 0; padding: 0; list-style: none; }
+.termine li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.5rem 0; border-bottom: 1px solid var(--linie); }
+.termine li.abgelehnt { color: var(--leise); text-decoration: line-through; }
+.termine li.gewaehlt { margin-bottom: 0.5rem; padding: 0.75rem 1rem; background: var(--gruen-hell); border: 1px solid var(--gruen); border-radius: var(--radius); color: var(--gruen); font-size: 1.1875rem; font-weight: 700; }
+.termine li.gewaehlt small { color: var(--gruen); font-weight: 400; }
+.einspruch { margin-top: 1rem; padding-top: 0.5rem; border-top: 2px solid var(--linie); }
+summary { min-height: 3rem; padding: 0.75rem 0; color: var(--blau); font-weight: 600; cursor: pointer; }
+
+/* ---------- Handwerkersuche ---------- */
+.scroll { overflow-x: auto; }
+.handwerker { width: 100%; border-collapse: collapse; font-size: 0.9375rem; }
+.handwerker th, .handwerker td { padding: 0.5rem; border-bottom: 1px solid var(--linie); text-align: left; vertical-align: middle; overflow-wrap: break-word; }
+.handwerker label { display: block; min-height: 3rem; cursor: pointer; }
+.handwerker tbody tr:has(input:checked) { background: var(--blau-hell); }
+
+/* ---------- Kalender ---------- */
+.monatswahl { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.monatswahl a { padding: 0.75rem 0; }
+.monat { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; text-align: center; font-size: 0.875rem; }
+.monat a { display: block; min-height: 3.25rem; padding: 0.25rem 0; background: var(--karte); border: 1px solid var(--linie); border-radius: var(--radius); color: var(--text); line-height: 1.35; text-decoration: none; }
+.monat a:hover { border-color: var(--blau); }
+.monat a.voll { background: var(--rot-hell); border-color: var(--rot); }
+.monat a.voll small { color: var(--rot); font-weight: 700; }
+.monat a.heute { font-weight: 700; text-decoration: underline; }
+.monat a[aria-current="date"] { background: var(--blau-hell); border: 3px solid var(--blau); }
+.monat a.voll[aria-current="date"] { background: var(--rot-hell); }
+#eintraege { padding: 0; list-style: none; }
+#eintraege li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.5rem 0; border-bottom: 1px solid var(--linie); }
+#eintraege li > span, .termine li > span { flex: 1 1 14rem; }
+
+/* ---------- Postfach, Textseiten ---------- */
+.mail p { white-space: pre-wrap; }
+.prosa { max-width: 70ch; }
+
+/* ---------- Handy: große Knöpfe über die volle Breite, Tabellenzeilen als Blöcke ---------- */
+@media (max-width: 47.99rem) {
+  form button:not(.kompakt) { width: 100%; }
+  .knoepfe > button, .termine li > form { flex: 1 1 100%; }
+  .handwerker, .handwerker tbody, .handwerker td { display: block; }
+  .handwerker thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .handwerker tbody tr { display: grid; grid-template-columns: 2.25rem minmax(0, 1fr); padding: 0.5rem 0; border-bottom: 1px solid var(--linie); }
+  .handwerker td { grid-column: 2; padding: 0.125rem 0.25rem; border: 0; }
+  .handwerker td:first-child { grid-column: 1; grid-row: 1; padding-top: 0.25rem; }
+  .handwerker td[data-label]::before { content: attr(data-label) ": "; color: var(--leise); }
+}
+
+/* ---------- Computer ---------- */
+@media (min-width: 48rem) {
+  .split { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .nav { grid-auto-columns: max-content; margin: 0; }
+  .nav a { flex-direction: row; gap: 0.4rem; min-height: 3rem; padding: 0.25rem 1rem; font-size: 1rem; }
+}

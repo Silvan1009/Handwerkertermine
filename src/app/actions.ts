@@ -1,9 +1,7 @@
 "use server";
 import { endAllSessions, register, sendLoginLink } from "../accounts";
-import { setAvailability } from "../availability";
 import { currentUser, endSession } from "../auth";
 import { ctx } from "../context";
-import { setPricing } from "../pricing";
 import { appealRating, cancelRequest, chooseOption, createRequest, decideAppeal, proposeOption, rateUrgency, rejectOptions } from "../requests";
 import { asUser, back, run } from "./run";
 
@@ -41,16 +39,8 @@ export async function rejectAction(form: FormData) {
   await asUser((u) => rejectOptions(ctx, u, Number(form.get("requestId"))));
 }
 
-export async function availabilityAction(form: FormData) {
-  await asUser((u) => setAvailability(ctx, u, Object.fromEntries(form)));
-}
-
 export async function rateAction(form: FormData) {
   await asUser((u) => rateUrgency(ctx, u, Number(form.get("requestId")), form.get("rating")));
-}
-
-export async function pricingAction(form: FormData) {
-  await asUser((u) => setPricing(ctx, u, Object.fromEntries(form)));
 }
 
 export async function cancelAction(form: FormData) {

@@ -2,29 +2,48 @@ import { openFlash } from "../accounts";
 import { currentUser } from "../auth";
 import { ctx } from "../context";
 import { CATEGORY_LABELS, LEVEL_LABELS, findCraftsmen } from "../availability";
-import { CATEGORIES, LEVELS, RATINGS, type Category } from "../db/schema";
-import { canCancel, listRequests, statusOf } from "../requests";
+import { CATEGORIES, RATINGS, type Category } from "../db/schema";
+import { canCancel, listRequests, statusOf, turnOf } from "../requests";
 import { APPEALABLE, LOCK_HINT, RATING_ICONS, RATING_LABELS, RESTRICTED, appealDeadline, standingsOf } from "../urgency";
 import { formatLocal as time } from "../time";
 import { devMailboxEnabled } from "../mail";
-import { KIND_LABELS, PRICE_KINDS, formatConditions, type Condition } from "../pricing";
+import { formatConditions, type Condition } from "../pricing";
 import * as a from "./actions";
 import { ImagePicker } from "./image-picker";
+import { Flash, Nav } from "./ui";
 
 export const dynamic = "force-dynamic";
 
-const inline = { display: "inline" };
 /** In der Buchung geltende Rabatte/Aufschläge – Abrechnung erfolgt außerhalb der App. */
 const Conditions = ({ conditions }: { conditions: Condition[] }) =>
   conditions.length > 0 && <p>💶 Konditionen dieser Buchung: {formatConditions(conditions)}</p>;
 /** Blättern – nur sichtbar, wenn es mehr als eine Seite gibt. */
 const Pager = ({ page, more, href }: { page: number; more: boolean; href: (page: number) => string }) =>
   (page > 1 || more) && (
-    <p>
-      {page > 1 && <a href={href(page - 1)}>‹ Zurück</a>} Seite {page} {more && <a href={href(page + 1)}>Weiter ›</a>}
+    <p className="pager">
+      {page > 1 && <a href={href(page - 1)}>‹ Zurück</a>} <span>Seite {page}</span> {more && <a href={href(page + 1)}>Weiter ›</a>}
     </p>
   );
 const pageNo = (s?: string) => Math.min(Math.max(1, parseInt(s ?? "") || 1), 10_000);
+
+/** Vorschlag bzw. Gegenvorschlag. `titel` entfällt, wenn schon die aufklappbare Zeile darüber benennt, worum es geht. */
+const ProposeForm = ({ requestId, titel, primary }: { requestId: number; titel?: string; primary: boolean }) => (
+  <form action={a.proposeAction}>
+    <input type="hidden" name="requestId" value={requestId} />
+    <label className="feld">
+      {titel}
+      <select name="kind" aria-label={titel ? undefined : "Art des Vorschlags"}>
+        <option value="termin">Fester Termin</option>
+        <option value="zeitfenster">Zeitfenster</option>
+      </select>
+    </label>
+    <div className="felder">
+      <label className="feld">von<input type="datetime-local" name="start" required /></label>
+      <label className="feld">bis<input type="datetime-local" name="end" required /></label>
+    </div>
+    <button className={primary ? "primary" : undefined}>Vorschlagen</button>
+  </form>
+);
 
 export default async function Home({ searchParams }: { searchParams: Promise<Record<"flash" | "dringlichkeit" | "gewerk" | "ort" | "hseite" | "aseite", string | undefined>> }) {
   const user = await currentUser();
@@ -39,7 +58,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
     "/?" + new URLSearchParams(Object.entries({ ...search, hseite, aseite, ...change }).filter(([, v]) => v && v !== 1).map(([k, v]) => [k, `${v}`]));
   const flash = (
     <>
-      {f && <p>{f.kind === "error" ? "❌" : "✉️"} {f.text}</p>}
+      <Flash f={f} ok="✉️" />
       {devMailboxEnabled && <p><a href="/postfach">📬 Test-Postfach öffnen</a> (Login-Links & Benachrichtigungen)</p>}
     </>
   );
@@ -48,20 +67,27 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
     return (
       <>
         {flash}
-        <form action={a.loginAction}>
-          <h2>Anmelden</h2>
-          <input name="email" type="email" placeholder="E-Mail" required /> <button>Login-Link senden</button>
-        </form>
-        <form action={a.registerAction}>
-          <h2>Registrieren</h2>
-          <input name="name" placeholder="Name / Firma" required />{" "}
-          <input name="email" type="email" placeholder="E-Mail" required />{" "}
-          <select name="role">
-            <option value="kunde">Ich suche einen Handwerker</option>
-            <option value="handwerker">Ich bin Handwerker</option>
-          </select>{" "}
-          <input name="trade" placeholder="Gewerk (nur Handwerker)" /> <button>Registrieren</button>
-        </form>
+        <div className="split">
+          <form action={a.loginAction} className="card">
+            <h2>Anmelden</h2>
+            <label className="feld">E-Mail<input name="email" type="email" autoComplete="email" required /></label>
+            <button className="primary">Login-Link senden</button>
+          </form>
+          <form action={a.registerAction} className="card register">
+            <h2>Registrieren</h2>
+            <label className="feld">Name / Firma<input name="name" required /></label>
+            <label className="feld">E-Mail<input name="email" type="email" autoComplete="email" required /></label>
+            <label className="feld">
+              Rolle
+              <select name="role">
+                <option value="kunde">Ich suche einen Handwerker</option>
+                <option value="handwerker">Ich bin Handwerker</option>
+              </select>
+            </label>
+            <label className="feld nur-handwerker">Gewerk (nur Handwerker)<input name="trade" /></label>
+            <button>Registrieren</button>
+          </form>
+        </div>
       </>
     );
   }
@@ -80,11 +106,11 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
 
   return (
     <>
-      <div>
-        Angemeldet als <b>{user.name}</b>{" "}
-        <form action={a.logoutAction} style={inline}><button>Abmelden</button></form>
+      <Nav user={user} path="/" />
+      <div className="who">
+        <span>Angemeldet als <b>{user.name}</b></span>
+        <form action={a.logoutAction}><button className="kompakt">Abmelden</button></form>
       </div>
-      <p><a href="/profil">👤 Profil</a>{!isKunde && <> · <a href="/kalender">📅 Kalender</a></>}</p>
       {flash}
 
       {myStanding && (
@@ -97,200 +123,175 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
       )}
 
       {isKunde && (
-        <form>
+        <form className="card">
           <h2>Handwerker suchen</h2>
-          Dringlichkeit:{" "}
-          <select name="dringlichkeit" defaultValue={urgency ?? ""}>
-            <option value="">alle</option>
-            {CATEGORIES.map((k) => <option key={k} value={k}>{CATEGORY_LABELS[k]}</option>)}
-          </select>{" "}
-          <label>Gewerk: <input name="gewerk" defaultValue={search.gewerk} placeholder="z. B. Sanitär" size={12} /></label>{" "}
-          <label>PLZ oder Ort: <input name="ort" defaultValue={search.ort} placeholder="z. B. 80 oder München" size={16} /></label>{" "}
-          <button>Suchen</button>
+          <div className="felder">
+            <label className="feld">
+              Dringlichkeit
+              <select name="dringlichkeit" defaultValue={urgency ?? ""}>
+                <option value="">alle</option>
+                {CATEGORIES.map((k) => <option key={k} value={k}>{CATEGORY_LABELS[k]}</option>)}
+              </select>
+            </label>
+            <label className="feld">Gewerk<input name="gewerk" defaultValue={search.gewerk} placeholder="z. B. Sanitär" /></label>
+            <label className="feld">PLZ oder Ort<input name="ort" defaultValue={search.ort} placeholder="z. B. 80 oder München" /></label>
+            <button>Suchen</button>
+          </div>
         </form>
       )}
 
       {craftsmen && (
-        <form action={a.createRequestAction}>
+        <form action={a.createRequestAction} className="card">
           <h2>Neue Anfrage</h2>
           {craftsmen.length === 0 && <p>Kein passender Handwerker gefunden.</p>}
           <div className="scroll">
-          <table>
-            <thead>
-              <tr>
-                <th /><th align="left">Handwerker</th><th align="left">PLZ / Ort</th>
-                {CATEGORIES.map((k) => <th key={k}>{CATEGORY_LABELS[k]}</th>)}
-              </tr>
-            </thead>
-            <tbody>
-              {craftsmen.map((c) => (
-                <tr key={c.id}>
-                  <td><input type="radio" name="craftsmanId" value={c.id} id={`c${c.id}`} required /></td>
-                  <td><label htmlFor={`c${c.id}`}>{c.name}<br /><small>{c.trade}</small></label></td>
-                  <td>{[c.plz, c.ort].filter(Boolean).join(" ") || "–"}</td>
-                  {CATEGORIES.map((k) => <td key={k}>{c[k] ? LEVEL_LABELS[c[k]] : "–"}</td>)}
+            <table className="handwerker">
+              <thead>
+                <tr>
+                  <th /><th>Handwerker</th><th>PLZ / Ort</th>
+                  {CATEGORIES.map((k) => <th key={k}>{CATEGORY_LABELS[k]}</th>)}
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {craftsmen.map((c) => (
+                  <tr key={c.id}>
+                    <td><input type="radio" name="craftsmanId" value={c.id} id={`c${c.id}`} required /></td>
+                    <td><label htmlFor={`c${c.id}`}>{c.name}<br /><small>{c.trade}</small></label></td>
+                    <td data-label="PLZ / Ort">{[c.plz, c.ort].filter(Boolean).join(" ") || "–"}</td>
+                    {CATEGORIES.map((k) => <td key={k} data-label={CATEGORY_LABELS[k]}>{c[k] ? LEVEL_LABELS[c[k]] : "–"}</td>)}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
           <Pager page={hseite} more={craftsmen.more} href={(p) => href({ hseite: p })} />
-          <textarea name="description" placeholder="Was ist zu tun?" required />
-          <br />
-          📷 Fotos (optional, max. 5): <ImagePicker />
-          <br />
-          Wie dringend ist es wirklich?{" "}
-          <select name="urgency" defaultValue={urgency ?? ""} required>
-            <option value="" disabled>bitte wählen</option>
-            {CATEGORIES.map((k) => (
-              <option key={k} value={k} disabled={myStanding?.locked && RESTRICTED.includes(k)}>{CATEGORY_LABELS[k]}</option>
-            ))}
-          </select>
-          {!user.phoneHash && <><br /><small>📱 Notfall und kurzfristig nur mit bestätigter Handynummer – <a href="/profil">im Profil bestätigen</a></small></>}
-          <br />
-          <button>Anfrage senden</button>
+          <label className="feld">Was ist zu tun?<textarea name="description" required /></label>
+          <label className="feld">📷 Fotos (optional, max. 5)<ImagePicker /></label>
+          <div className="feld">
+            <label htmlFor="urgency">Wie dringend ist es wirklich?</label>
+            <select id="urgency" name="urgency" defaultValue={urgency ?? ""} required>
+              <option value="" disabled>bitte wählen</option>
+              {CATEGORIES.map((k) => (
+                <option key={k} value={k} disabled={myStanding?.locked && RESTRICTED.includes(k)}>{CATEGORY_LABELS[k]}</option>
+              ))}
+            </select>
+          </div>
+          {!user.phoneHash && <p><small>📱 Notfall und kurzfristig nur mit bestätigter Handynummer – <a href="/profil">im Profil bestätigen</a></small></p>}
+          <button className="primary">Anfrage senden</button>
         </form>
       )}
 
-      {!isKunde && (
-        <form action={a.availabilityAction}>
-          <h2>Mein Inserat: Verfügbarkeit</h2>
-          {CATEGORIES.map((k) => (
-            <label key={k} style={{ display: "block" }}>
-              {CATEGORY_LABELS[k]}:{" "}
-              <select name={k} defaultValue={user[k] ?? ""}>
-                <option value="">keine Angabe</option>
-                {LEVELS.map((l) => <option key={l} value={l}>{LEVEL_LABELS[l]}</option>)}
-              </select>
-            </label>
-          ))}
-          <button>Speichern</button>
-        </form>
+      <h2 id="anfragen">{isKunde ? "Meine Anfragen" : "Eingegangene Anfragen"}</h2>
+      {!isKunde && list.length === 0 && (
+        <p>Noch keine Anfragen. Kunden finden dich über dein Inserat: <a href="/inserat">Inserat prüfen</a></p>
       )}
-
-      {!isKunde && (
-        <form action={a.pricingAction}>
-          <h2>Mein Inserat: Rabatte & Aufschläge</h2>
-          <small>
-            Positiv = Aufschlag, negativ = Rabatt, leer = keine Regel. Die geltenden Regeln werden in der Buchung vermerkt.
-          </small>
-          {PRICE_KINDS.map((k) => {
-            const r = user.pricing?.[k];
-            return (
-              <label key={k} style={{ display: "block" }}>
-                {KIND_LABELS[k]}:{" "}
-                <input
-                  name={`${k}_value`}
-                  size={6}
-                  placeholder={k === "app" || k === "erstkunde" ? "-10" : "+50"}
-                  defaultValue={r ? (r.mode === "absolut" ? r.value / 100 : r.value) : ""}
-                />{" "}
-                <select name={`${k}_mode`} defaultValue={r?.mode ?? "prozent"}>
-                  <option value="prozent">%</option>
-                  <option value="absolut">€</option>
-                </select>
-              </label>
-            );
-          })}
-          <button>Speichern</button>
-        </form>
-      )}
-
-      <h2>{isKunde ? "Meine Anfragen" : "Eingegangene Anfragen"}</h2>
       {list.map((r) => {
         const open = !r.chosenOptionId && !r.cancelledAt;
         const fromOther = r.options.some((o) => !o.rejected && o.proposedById !== user.id);
+        const turn = turnOf(r, user.id);
+        // Offen steht das Formular nur, wenn ein Vorschlag fehlt und man ihn selbst machen muss
+        const vorschlagFehlt = turn === "du" && r.options.every((o) => o.rejected);
+        const other = isKunde ? "Handwerker" : "Kunde";
         return (
-          <article key={r.id} style={{ borderTop: "1px solid #ccc", padding: "0.5rem 0" }}>
-            <b>{isKunde ? r.craftsman.name : r.customer.name}</b> · {statusOf(r)} · {CATEGORY_LABELS[r.urgency]}
-            {r.urgencyRating && (
-              <> · Einschätzung bewertet:{" "}
-                {r.appeal === "zurueckgenommen" ? <s>{RATING_LABELS[r.urgencyRating]}</s> : RATING_LABELS[r.urgencyRating]}
-              </>
-            )}
-            {!isKunde && <><br /><small>Kunde bisher: {standingText(r.customerId)}</small></>}
-            <p>{r.description}</p>
-            {r.images.length > 0 && (
-              <p>
-                {r.images.map((img) => (
-                  <a key={img.id} href={`/bild/${img.id}`}>
-                    <img src={`/bild/${img.id}`} alt="Foto zur Anfrage" style={{ width: 96, height: 96, objectFit: "cover", marginRight: 4 }} />
-                  </a>
-                ))}
-              </p>
-            )}
-            <Conditions conditions={r.conditions} />
-            <ul>
-              {r.options.map((o) => (
-                <li key={o.id} style={o.rejected ? { textDecoration: "line-through", opacity: 0.5 } : undefined}>
-                  {o.kind === "termin" ? "Termin" : "Zeitfenster"} {time(o.start)} – {time(o.end)}
-                  <small> (von {o.proposedById === user.id ? "dir" : isKunde ? "Handwerker" : "Kunde"})</small>{" "}
-                  {o.id === r.chosenOptionId && "✅"}
-                  {open && !o.rejected && o.proposedById !== user.id && (
-                    <form action={a.chooseAction} style={inline}>
-                      <button name="optionId" value={o.id}>Annehmen</button>
-                    </form>
+          <article key={r.id} className="card">
+            {turn && <p className={`turn ${turn}`}>Termin: {turn === "du" ? "du bist" : `${other} ist`} dran</p>}
+            <div className="split">
+              <div>
+                <p className="titel">
+                  <b>{isKunde ? r.craftsman.name : r.customer.name}</b> · {statusOf(r)} · {CATEGORY_LABELS[r.urgency]}
+                  {r.urgencyRating && (
+                    <> · Einschätzung bewertet:{" "}
+                      {r.appeal === "zurueckgenommen" ? <s>{RATING_LABELS[r.urgencyRating]}</s> : RATING_LABELS[r.urgencyRating]}
+                    </>
                   )}
-                </li>
-              ))}
-            </ul>
-            {!isKunde && !r.urgencyRating && (
-              <form action={a.rateAction}>
-                <input type="hidden" name="requestId" value={r.id} />
-                War „{CATEGORY_LABELS[r.urgency]}“ passend?{" "}
-                {RATINGS.map((x) => <button key={x} name="rating" value={x}>{RATING_LABELS[x]}</button>)}
-              </form>
-            )}
-            {r.appeal && (
-              <p>
-                ⚖️ {r.appeal === "offen" ? "Einspruch offen" : r.appeal === "zurueckgenommen" ? "Einspruch erfolgreich – Bewertung zurückgenommen" : "Einspruch abgelehnt – Bewertung bleibt"}
-                : „{r.appealReason}“
-                {r.appeal === "offen" && r.appealedAt && (
-                  <><br /><small>⏳ {appealDeadline(r.appealedAt).getTime() > Date.now()
-                    ? `Frist bis ${time(appealDeadline(r.appealedAt))} (ohne Entscheidung zählt die Bewertung danach wieder)`
-                    : "Einspruchsfrist abgelaufen – Bewertung zählt wieder (Entscheidung weiterhin möglich)"}</small></>
+                </p>
+                {!isKunde && <p><small>Kunde bisher: {standingText(r.customerId)}</small></p>}
+                <p className="beschreibung">{r.description}</p>
+                {r.images.length > 0 && (
+                  <p className="fotos">
+                    {r.images.map((img) => (
+                      <a key={img.id} href={`/bild/${img.id}`}>
+                        <img src={`/bild/${img.id}`} alt="Foto zur Anfrage" />
+                      </a>
+                    ))}
+                  </p>
                 )}
-              </p>
-            )}
-            {!isKunde && r.appeal === "offen" && (
-              <form action={a.decideAppealAction}>
-                <input type="hidden" name="requestId" value={r.id} />
-                <button name="decision" value="zurueckgenommen">Bewertung zurücknehmen</button>{" "}
-                <button name="decision" value="bestaetigt">Bewertung bestätigen</button>
-              </form>
-            )}
-            {isKunde && !r.appeal && r.urgencyRating && APPEALABLE.includes(r.urgencyRating) && (
-              <form action={a.appealAction}>
-                <input type="hidden" name="requestId" value={r.id} />
-                Nicht einverstanden?{" "}
-                <input name="reason" maxLength={500} required placeholder="Begründung" aria-label="Begründung für den Einspruch" />{" "}
-                <button>Einspruch einlegen</button>
-              </form>
-            )}
-            {open && fromOther && (
-              <form action={a.rejectAction}>
-                <button name="requestId" value={r.id}>Alle Vorschläge ablehnen</button>
-              </form>
-            )}
-            {open && (
-              <form action={a.proposeAction}>
-                <input type="hidden" name="requestId" value={r.id} />
-                {isKunde ? "Gegenvorschlag: " : "Vorschlag: "}
-                <select name="kind">
-                  <option value="termin">Fester Termin</option>
-                  <option value="zeitfenster">Zeitfenster</option>
-                </select>{" "}
-                <input type="datetime-local" name="start" required /> bis{" "}
-                <input type="datetime-local" name="end" required /> <button>Vorschlagen</button>
-              </form>
-            )}
-            {isKunde && !r.cancelledAt && (canCancel(r) ? (
-              <form action={a.cancelAction}>
-                <button name="requestId" value={r.id}>Stornieren</button>
-              </form>
-            ) : r.options.some((o) => o.id === r.chosenOptionId && o.start > new Date()) && (
-              <p><small>Stornierung nur bis 24 h vor dem Termin möglich</small></p>
-            ))}
+                <Conditions conditions={r.conditions} />
+              </div>
+              <div>
+                <ul className="termine">
+                  {r.options.map((o) => (
+                    <li key={o.id} className={o.rejected ? "abgelehnt" : o.id === r.chosenOptionId ? "gewaehlt" : undefined}>
+                      <span>
+                        {o.kind === "termin" ? "Termin" : "Zeitfenster"} {time(o.start)} – {time(o.end)}
+                        <small> (von {o.proposedById === user.id ? "dir" : other})</small>{" "}
+                        {o.id === r.chosenOptionId && "✅"}
+                      </span>
+                      {open && !o.rejected && o.proposedById !== user.id && (
+                        <form action={a.chooseAction}>
+                          <button name="optionId" value={o.id} className="primary">Annehmen</button>
+                        </form>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+                {open && fromOther && (
+                  <form action={a.rejectAction} className="knoepfe">
+                    <button name="requestId" value={r.id}>Alle Vorschläge ablehnen</button>
+                  </form>
+                )}
+                {open && (vorschlagFehlt ? (
+                  <ProposeForm requestId={r.id} titel={isKunde ? "Gegenvorschlag" : "Vorschlag"} primary />
+                ) : (
+                  <details>
+                    <summary>{isKunde ? "Gegenvorschlag" : "Weiterer Vorschlag"}</summary>
+                    <ProposeForm requestId={r.id} primary={!fromOther} />
+                  </details>
+                ))}
+                {isKunde && !r.cancelledAt && (canCancel(r) ? (
+                  <form action={a.cancelAction} className="knoepfe">
+                    <button name="requestId" value={r.id} className="danger">Stornieren</button>
+                  </form>
+                ) : r.options.some((o) => o.id === r.chosenOptionId && o.start > new Date()) && (
+                  <p><small>Stornierung nur bis 24 h vor dem Termin möglich</small></p>
+                ))}
+                {!isKunde && !r.urgencyRating && (
+                  <form action={a.rateAction} className="knoepfe einspruch">
+                    <input type="hidden" name="requestId" value={r.id} />
+                    <span className="frage">War „{CATEGORY_LABELS[r.urgency]}“ passend?</span>
+                    {RATINGS.map((x) => <button key={x} name="rating" value={x}>{RATING_LABELS[x]}</button>)}
+                  </form>
+                )}
+                {r.appeal && (
+                  <p className="einspruch">
+                    ⚖️ {r.appeal === "offen" ? "Einspruch offen" : r.appeal === "zurueckgenommen" ? "Einspruch erfolgreich – Bewertung zurückgenommen" : "Einspruch abgelehnt – Bewertung bleibt"}
+                    : „{r.appealReason}“
+                    {r.appeal === "offen" && r.appealedAt && (
+                      <><br /><small>⏳ {appealDeadline(r.appealedAt).getTime() > Date.now()
+                        ? `Frist bis ${time(appealDeadline(r.appealedAt))} (ohne Entscheidung zählt die Bewertung danach wieder)`
+                        : "Einspruchsfrist abgelaufen – Bewertung zählt wieder (Entscheidung weiterhin möglich)"}</small></>
+                    )}
+                  </p>
+                )}
+                {!isKunde && r.appeal === "offen" && (
+                  <form action={a.decideAppealAction} className="knoepfe">
+                    <input type="hidden" name="requestId" value={r.id} />
+                    <button name="decision" value="zurueckgenommen">Bewertung zurücknehmen</button>
+                    <button name="decision" value="bestaetigt">Bewertung bestätigen</button>
+                  </form>
+                )}
+                {isKunde && !r.appeal && r.urgencyRating && APPEALABLE.includes(r.urgencyRating) && (
+                  <form action={a.appealAction} className="einspruch">
+                    <input type="hidden" name="requestId" value={r.id} />
+                    <label className="feld">
+                      Nicht einverstanden?
+                      <input name="reason" maxLength={500} required placeholder="Begründung" aria-label="Begründung für den Einspruch" />
+                    </label>
+                    <button>Einspruch einlegen</button>
+                  </form>
+                )}
+              </div>
+            </div>
           </article>
         );
       })}

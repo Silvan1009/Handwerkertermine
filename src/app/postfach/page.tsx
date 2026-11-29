@@ -13,11 +13,11 @@ export default function Postfach() {
       <p><a href="/postfach">Aktualisieren</a> · <a href="/">Zur App</a></p>
       {devMailbox.length === 0 && <p>Noch keine Mails.</p>}
       {devMailbox.map((m, i) => (
-        <article key={i} style={{ borderTop: "1px solid #ccc", padding: "0.5rem 0" }}>
+        <article key={i} className="card mail">
           <small>{formatLocal(m.at)} · an {m.to}</small>
           <br />
           <b>{m.subject}</b>
-          <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+          <p>
             {m.text.split(/(https?:\/\/\S+)/).map((part, j) => (j % 2 ? <a key={j} href={part}>👉 Link öffnen</a> : part))}
           </p>
         </article>

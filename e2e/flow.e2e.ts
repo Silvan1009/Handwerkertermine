@@ -156,6 +156,7 @@ test("Zusammenspiel: Blocker im Kalender verhindert Vorschläge – auch Gegenvo
 
   // Gegenvorschlag des Kunden am blockierten Tag → ebenfalls abgelehnt, ohne private Details
   const k = kunde.locator("article", { hasText: "Sicherung fliegt raus" });
+  await k.locator("summary", { hasText: "Gegenvorschlag" }).click();
   await k.locator("[name=start]").fill("2030-05-06T14:00");
   await k.locator("[name=end]").fill("2030-05-06T15:00");
   await k.getByRole("button", { name: "Vorschlagen" }).click();

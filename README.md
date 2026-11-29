@@ -60,12 +60,15 @@ Das Postfach zeigt die letzten 50 Mails und leert sich bei jedem Neustart der Ap
 | `src/*.test.ts` | Tests gegen echte In-Memory-SQLite + Mail-Postfach (`src/test-ctx.ts`) – keine Mocks. |
 | `e2e/*.e2e.ts` | Browser-Tests (parallel); scheitern auch bei Fehlern in der Browser-Konsole. Neue Tests legen über `registerAndLogin` (`e2e/helpers.ts`) eigene Nutzer an, statt Seed-Nutzer zu verändern. |
 | `src/app/image-picker.tsx` | Einzige Client-Komponente: verkleinert Fotos vor dem Upload im Browser auf max. 1600 px. |
+| `src/app/inserat/` | Inserat der Handwerker: Verfügbarkeit, Rabatte & Aufschläge. |
+| `src/app/globals.css` | Das gesamte Design (Farben, Knöpfe, Karten, Handy/Computer) – Gestaltungsregeln stehen oben in der Datei. |
+| `src/app/ui.tsx` | Navigation und Statusmeldung, von allen Seiten genutzt. |
 | `src/app/bild/[id]/route.ts` | Liefert Fotos aus (in der DB gespeichert) – nur an Kunde und Handwerker der Anfrage. |
-| `src/app/**` | Dünne UI: eine Seite, Server Actions rufen nur die Fachlogik auf. |
+| `src/app/**` | Dünne UI: wenige Seiten ohne eigene Fachlogik, Server Actions rufen nur die Fachlogik auf. |
 
 Designentscheidungen:
 - **Vorschläge sind symmetrisch:** jede Seite kann vorschlagen, annehmen kann nur die Gegenseite. Gegenvorschlag ist damit kein Sonderfall.
-- **Status wird abgeleitet**, nicht gespeichert (`statusOf`).
+- **Status wird abgeleitet**, nicht gespeichert (`statusOf`) – ebenso, wer beim Termin am Zug ist (`turnOf`, im UI „du bist dran“).
 - **Login-Links** sind 15 Min. gültig und bis dahin mehrfach nutzbar – damit machen Link-Vorschauen von Mailprogrammen sie nicht kaputt.
 - **Registrierung:** Der Account entsteht erst beim Klick auf den Bestätigungslink – niemand kann fremde Adressen vorbelegen.
 - **Abmelden** beendet alle Sitzungen des Users (auch auf anderen Geräten oder mit gestohlenem Cookie).
