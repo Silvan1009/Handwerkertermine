@@ -1,5 +1,6 @@
 import { expect, test, type Browser } from "@playwright/test";
 import { sign } from "../src/accounts";
+import { andereZeiten, anfragen, eigeneZeit } from "./helpers";
 
 // Jeder Fehler im Browser (z. B. Hydration-Fehler durch ungültiges HTML) lässt den Test scheitern.
 const browserErrors: string[] = [];
@@ -34,25 +35,22 @@ test("Anfrage mit Foto → Vorschlag → Annahme → Bewertung", async ({ browse
   const kunde = await loginAs(browser, 1);
   const hw = await loginAs(browser, 2);
 
-  await kunde.goto("/?gewerk=Sanitär"); // Liste ist seitenweise – gezielt suchen statt auf Seite 1 hoffen
-  await kunde.getByLabel(/Müller/).check();
-  await kunde.fill("textarea", "Rohrbruch im Keller");
-  await kunde.selectOption("[name=urgency]", "notfall");
-  // großes Foto (2400×1800) – wird im Browser auf max. 1600 px verkleinert
-  await kunde.locator("[name=images]").setInputFiles({ name: "rohr.png", mimeType: "image/png", buffer: await bigPng(kunde) });
-  await kunde.waitForFunction(() => (document.querySelector("[name=images]") as HTMLInputElement).files?.[0]?.type === "image/jpeg");
-  await kunde.getByRole("button", { name: "Anfrage senden" }).click();
-  await expect(kunde.locator("article")).toContainText("wartet auf Vorschlag");
+  await anfragen(kunde, {
+    trade: "Sanitär", name: "Müller Sanitär", text: "Rohrbruch im Keller", urgency: "notfall",
+    // großes Foto (2400×1800) – wird im Browser auf max. 1600 px verkleinert
+    foto: async () => {
+      await kunde.locator("[name=images]").setInputFiles({ name: "rohr.png", mimeType: "image/png", buffer: await bigPng(kunde) });
+      await kunde.waitForFunction(() => (document.querySelector("[name=images]") as HTMLInputElement).files?.[0]?.type === "image/jpeg");
+    },
+  });
 
   await hw.reload();
   // Handwerker sieht das Foto, verkleinert auf 1600 px Breite
   const foto = hw.locator('article img[alt="Foto zur Anfrage"]');
   await expect(foto).toHaveCount(1);
   await expect.poll(() => foto.evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(1600);
-  await hw.fill("[name=start]", "2030-07-01T08:00");
-  await hw.fill("[name=end]", "2030-07-01T10:00");
-  await hw.getByRole("button", { name: "Vorschlagen" }).click();
-  await expect(hw.locator("article li")).toContainText("Mo., 01.07., 08:00"); // Berliner Zeit hin und zurück
+  await eigeneZeit(hw.locator("article"), "2030-07-01T08:00", "2030-07-01T10:00");
+  await expect(hw.locator("article .termine li")).toContainText("Mo., 01.07., 08:00"); // Berliner Zeit hin und zurück
 
   await kunde.reload();
   await kunde.getByRole("button", { name: "Annehmen" }).click();
@@ -73,7 +71,7 @@ test("fremde Meldungen in der URL werden ignoriert, Abmelden entwertet alte Cook
   const thief = await (await browser.newContext()).newPage();
   await thief.context().addCookies(stolen);
   await thief.goto("/");
-  await expect(thief.getByRole("heading", { name: "Anmelden" })).toBeVisible();
+  await expect(thief.getByRole("heading", { name: "Anmelden oder registrieren" })).toBeVisible();
 });
 
 test("Fotos sehen nur Beteiligte", async ({ browser }) => {
@@ -96,14 +94,7 @@ test("Storno: unbestätigt jederzeit, bestätigt nur bis 24 h vorher", async ({ 
   const kunde = await loginAs(browser, 1);
   const hw = await loginAs(browser, 3); // Schmidt Elektro
 
-  const anfrage = async (text: string) => {
-    await kunde.goto("/?gewerk=Elektriker");
-    await kunde.getByLabel(/Schmidt/).check();
-    await kunde.fill("textarea", text);
-    await kunde.selectOption("[name=urgency]", "normal");
-    await kunde.getByRole("button", { name: "Anfrage senden" }).click();
-    return kunde.locator("article", { hasText: text });
-  };
+  const anfrage = (text: string) => anfragen(kunde, { trade: "Elektriker", name: "Schmidt Elektro", text, urgency: "spaet" });
 
   // 1) Unbestätigt → zurückziehen; der Handwerker sieht „storniert“ und kann nichts mehr vorschlagen
   const a1 = await anfrage("Steckdose locker");
@@ -114,14 +105,15 @@ test("Storno: unbestätigt jederzeit, bestätigt nur bis 24 h vorher", async ({ 
   await expect(h1).toContainText("· storniert ·");
   await expect(h1.getByRole("button", { name: "Vorschlagen" })).toHaveCount(0);
 
-  // 2) Bestätigter Termin in ~3 h → kein Storno mehr, nur Hinweis
+  // 2) Bestätigter Termin in ~3 h → kein Storno mehr, nur Hinweis (dafür ohne den Urlaub aus den Seed-Daten)
+  await hw.goto("/kalender");
+  await hw.locator("#eintraege li", { hasText: "Urlaub" }).getByRole("button", { name: "Löschen" }).click();
+  await expect(hw.getByText("✅ Eintrag gelöscht")).toBeVisible();
   const a2 = await anfrage("Licht flackert");
   await hw.goto("/");
   const h2 = hw.locator("article", { hasText: "Licht flackert" });
-  await h2.locator("[name=start]").fill(berlinIn(3));
-  await h2.locator("[name=end]").fill(berlinIn(4));
-  await h2.getByRole("button", { name: "Vorschlagen" }).click();
-  await expect(hw.locator("article", { hasText: "Licht flackert" }).locator("li")).toHaveCount(1);
+  await eigeneZeit(h2, berlinIn(3), berlinIn(4));
+  await expect(h2.locator(".termine li")).toHaveCount(1);
   await kunde.goto("/");
   await a2.getByRole("button", { name: "Annehmen" }).click();
   await expect(a2).toContainText("· bestätigt ·");
@@ -135,30 +127,21 @@ test("Zusammenspiel: Blocker im Kalender verhindert Vorschläge – auch Gegenvo
 
   // Handwerker blockiert im Kalender den ganzen 6. Mai 2030
   await hw.goto("/kalender?tag=2030-05-06");
-  const blocker = hw.getByRole("form", { name: "Blocker" });
-  await blocker.locator("[name=art]").selectOption("ganz");
-  await blocker.getByRole("button", { name: "Blocker eintragen" }).click();
+  await hw.getByRole("form", { name: "Blockieren" }).getByRole("button", { name: "Ganzer Tag" }).click();
   await expect(hw.getByText("✅ Blocker eingetragen")).toBeVisible();
 
-  await kunde.goto("/?gewerk=Elektriker");
-  await kunde.getByLabel(/Schmidt/).check();
-  await kunde.fill("textarea", "Sicherung fliegt raus");
-  await kunde.selectOption("[name=urgency]", "normal");
-  await kunde.getByRole("button", { name: "Anfrage senden" }).click();
+  await anfragen(kunde, { trade: "Elektriker", name: "Schmidt Elektro", text: "Sicherung fliegt raus", urgency: "spaet" });
 
   // Vorschlag des Handwerkers am blockierten Tag → abgelehnt
   await hw.goto("/");
   const h = hw.locator("article", { hasText: "Sicherung fliegt raus" });
-  await h.locator("[name=start]").fill("2030-05-06T09:00");
-  await h.locator("[name=end]").fill("2030-05-06T10:00");
-  await h.getByRole("button", { name: "Vorschlagen" }).click();
+  await eigeneZeit(h, "2030-05-06T09:00", "2030-05-06T10:00");
   await expect(hw.getByText("❌ Der Handwerker hat diesen Zeitraum blockiert")).toBeVisible();
 
   // Gegenvorschlag des Kunden am blockierten Tag → ebenfalls abgelehnt, ohne private Details
   const k = kunde.locator("article", { hasText: "Sicherung fliegt raus" });
-  await k.locator("summary", { hasText: "Gegenvorschlag" }).click();
-  await k.locator("[name=start]").fill("2030-05-06T14:00");
-  await k.locator("[name=end]").fill("2030-05-06T15:00");
-  await k.getByRole("button", { name: "Vorschlagen" }).click();
-  await expect(kunde.getByText("❌ Der Handwerker hat diesen Zeitraum blockiert")).toBeVisible();
+  await andereZeiten(k);
+  await eigeneZeit(k, "2030-05-06T14:00", "2030-05-06T15:00");
+  await expect(kunde.getByText("❌ Dieser Zeitraum ist nicht frei")).toBeVisible(); // ohne Grund
+  await expect(kunde.getByText("blockiert")).toHaveCount(0);
 });

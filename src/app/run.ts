@@ -2,10 +2,10 @@ import { redirect } from "next/navigation";
 import { sealFlash, type Flash } from "../accounts";
 import { currentUser } from "../auth";
 import { ctx } from "../context";
-import { userMessage } from "../errors";
-import type { User } from "../requests";
+import { UserError, userMessage } from "../errors";
+import { openAnswer, type User } from "../requests";
 
-// Gemeinsame Helfer für Server Actions (Startseite und Kalender).
+// Gemeinsame Helfer für Server Actions.
 
 /** Zurück zu `path` (Standard "/"), optional mit signierter Statusmeldung. */
 export function back(f?: Flash, path = "/"): never {
@@ -14,18 +14,32 @@ export function back(f?: Flash, path = "/"): never {
 }
 
 /** Führt eine Aktion aus und zeigt Erfolg/Fehler über eine signierte Meldung an – kein Client-State nötig. */
-export async function run(fn: () => Promise<unknown>, info?: string, path = "/") {
-  let flash: Flash | undefined = info ? { kind: "info", text: info } : undefined;
+export async function run(fn: () => Promise<unknown>, info?: string, path = "/", errorPath = path) {
   try {
     await fn();
   } catch (e) {
-    flash = { kind: "error", text: userMessage(e) };
+    return back({ kind: "error", text: userMessage(e) }, errorPath);
   }
-  back(flash, path);
+  back(info ? { kind: "info", text: info } : undefined, path);
 }
 
-export async function asUser(fn: (user: User) => Promise<unknown>, path = "/") {
+export async function asUser(fn: (user: User) => Promise<unknown>, info?: string, path?: string) {
   const user = await currentUser();
   if (!user) return back();
-  await run(() => fn(user), undefined, path);
+  await run(() => fn(user), info, path);
+}
+
+/**
+ * NUR für Terminaktionen (annehmen, zusagen, vorschlagen, ablehnen): mit Sitzung oder mit Antwort-Link (Feld `key`).
+ * Ist ein Link dabei, zählt ausschließlich er – nie eine andere Sitzung – und er gilt nur für seine eigene Anfrage.
+ */
+export async function asParticipant(form: FormData, fn: (user: User, requestId: number) => Promise<unknown>) {
+  const requestId = Number(form.get("requestId"));
+  if (!form.has("key")) return asUser((u) => fn(u, requestId));
+  const key = String(form.get("key"));
+  await run(async () => {
+    const access = await openAnswer(ctx, key);
+    if (!access || access.requestId !== requestId) throw new UserError("Dieser Link ist ungültig oder abgelaufen");
+    await fn(access.user, requestId);
+  }, undefined, `/antwort/${encodeURIComponent(key)}`);
 }

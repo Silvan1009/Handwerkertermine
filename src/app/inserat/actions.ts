@@ -1,22 +1,17 @@
 "use server";
-import { setAvailability } from "../../availability";
-import { currentUser } from "../../auth";
+import { setNotfall } from "../../availability";
+import { setMaxPerDay } from "../../calendar";
 import { ctx } from "../../context";
 import { setPricing } from "../../pricing";
-import type { User } from "../../requests";
-import { back, run } from "../run";
-
-/** Speichern und mit Bestätigung auf der Inseratsseite bleiben. */
-async function speichern(info: string, fn: (user: User) => Promise<unknown>) {
-  const user = await currentUser();
-  if (!user) return back();
-  await run(() => fn(user), info, "/inserat");
-}
+import { asUser } from "../run";
 
 export async function availabilityAction(form: FormData) {
-  await speichern("Verfügbarkeit gespeichert", (u) => setAvailability(ctx, u, Object.fromEntries(form)));
+  await asUser(async (u) => {
+    await setMaxPerDay(ctx, u, { maxPerDay: form.get("maxPerDay") ?? "" }); // zuerst: kann an der Eingabe scheitern
+    await setNotfall(ctx, u, form.has("notfall"));
+  }, "Verfügbarkeit gespeichert", "/inserat");
 }
 
 export async function pricingAction(form: FormData) {
-  await speichern("Rabatte & Aufschläge gespeichert", (u) => setPricing(ctx, u, Object.fromEntries(form)));
+  await asUser((u) => setPricing(ctx, u, Object.fromEntries(form)), "Rabatte & Aufschläge gespeichert", "/inserat");
 }

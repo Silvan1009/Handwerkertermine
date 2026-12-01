@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, expect, it } from "vitest";
-import { redeem, register, sessionToken, sessionUser, sign } from "./accounts";
+import { redeem, register, sendLink, sessionToken, sessionUser, sign } from "./accounts";
 import { findCraftsmen } from "./availability";
 import { addEntry } from "./calendar";
 import type { Ctx } from "./context";
@@ -39,7 +39,7 @@ beforeEach(async () => {
     .values([
       { name: "Karla", email: "k@x.de", role: "kunde", plz: "80331", ort: "München", phoneHash: "hash-k", phoneHint: "12" },
       {
-        name: "Hans", email: "h@x.de", role: "handwerker", trade: "Maler", plz: "10115", ort: "Berlin", normal: "frei",
+        name: "Hans", email: "h@x.de", role: "handwerker", trade: "Maler", plz: "10115", ort: "Berlin", notfall: true,
         maxPerDay: 3, pricing: { app: { mode: "prozent", value: -5 } }, phoneHash: "hash-h", phoneHint: "34",
       },
       { name: "Zweiter", email: "z@x.de", role: "handwerker", trade: "Maler" },
@@ -53,7 +53,7 @@ it("anonymisiert das Konto, behält phoneHash/phoneHint, beendet alle Sitzungen"
   await deleteAccount(ctx, hw, { confirm: "LÖSCHEN" }, NOW);
   expect(await load(hw)).toMatchObject({
     name: "Gelöschtes Konto", email: `geloescht-${hw.id}@invalid`, role: "handwerker", trade: null, plz: null, ort: null,
-    pricing: null, maxPerDay: null, notfall: null, kurzfristig: null, normal: null, spaet: null, deletedAt: NOW,
+    pricing: null, maxPerDay: null, notfall: false, deletedAt: NOW,
     phoneHash: "hash-h", phoneHint: "34", sessionVersion: 1,
   });
   expect(await sessionUser(ctx, token)).toBeUndefined();
@@ -132,10 +132,10 @@ it("bereits gelöschtes Konto kann nicht erneut gelöscht werden", async () => {
 it("E-Mail-Adresse ist danach frei für eine Neuregistrierung", async () => {
   await deleteAccount(ctx, kunde, { confirm: "LÖSCHEN" }, NOW);
   mails.length = 0;
-  await register(ctx, { name: "Karla Neu", email: "k@x.de", role: "kunde" });
-  expect(mails[0].subject).toBe("Registrierung bestätigen");
+  await sendLink(ctx, "k@x.de");
+  expect(mails[0].subject).toBe("Willkommen bei Handwerkertermine");
   const token = mails[0].text.match(/token=(\S+)/)![1];
-  const neu = await redeem(ctx, token);
+  const neu = await register(ctx, { token, name: "Karla Neu", role: "kunde" });
   expect(neu).toMatchObject({ name: "Karla Neu", email: "k@x.de", deletedAt: null, phoneHash: null });
-  expect(neu!.id).not.toBe(kunde.id);
+  expect(neu.id).not.toBe(kunde.id);
 });

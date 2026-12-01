@@ -1,20 +1,22 @@
-import { and, desc, eq, exists, gt, isNotNull, isNull, lt, lte, ne, notExists, sql } from "drizzle-orm";
+import { and, desc, eq, exists, gt, gte, isNotNull, isNull, lt, lte, ne, notExists, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { z } from "zod";
+import { sign, verify } from "./accounts";
 import type { Ctx } from "./context";
 import type { Db } from "./db";
 import { CATEGORIES, RATINGS, images, options, requests, users } from "./db/schema";
 import { CATEGORY_LABELS, paged } from "./availability";
-import { APPEALABLE, LOCK_HINT, RATING_LABELS, RESTRICTED, appealCutoff, appealDeadline, standingOf } from "./urgency";
+import { APPEALABLE, LOCK_HINT, RATING_LABELS, RESTRICTED, appealCutoff, appealDeadline, standingOf, urgencyOf } from "./urgency";
 import { conditionsFor } from "./pricing";
 import { UserError } from "./errors";
 import { DAY } from "./ratelimit";
-import { formatLocal, parseLocal } from "./time";
-import { assertBookable } from "./calendar";
+import { dayKey, formatLocal, formatRange, parseLocal } from "./time";
+import { assertBookable, conflict, loadCalendar, reasonFor } from "./calendar";
+import { DURATIONS, freeStarts, type Duration } from "./slots";
 import { PHONE_REQUIRED } from "./phone";
 
 export type User = typeof users.$inferSelect;
-type Parties = { customerId: number; craftsmanId: number; customer: User; craftsman: User; description: string };
+type Parties = { id: number; customerId: number; craftsmanId: number; customer: User; craftsman: User; description: string };
 
 function deny(): never {
   throw new UserError("Nicht erlaubt");
@@ -35,12 +37,33 @@ function active<T extends { cancelledAt: Date | null }>(req: T): T {
 const loadRequest = (db: Db, id: number) =>
   db.query.requests.findFirst({ where: eq(requests.id, id), with: { customer: true, craftsman: true } });
 
-/** Benachrichtigt die jeweils andere Partei. Ein Mailfehler darf die bereits gespeicherte Aktion nicht kippen. */
-async function notifyOther(ctx: Ctx, req: Parties, user: User, subject: string, extra?: string) {
+const ANSWER_TTL = 7 * DAY;
+/**
+ * Antwort-Link für Mails: öffnet ohne Anmeldung genau EINE Anfrage – nur zum Annehmen, Zusagen, Vorschlagen, Ablehnen.
+ * Bewusst nicht an sessionVersion gebunden: Er soll gerade auch nach dem Abmelden funktionieren.
+ */
+export const answerUrl = (ctx: Ctx, userId: number, requestId: number) =>
+  `${ctx.appUrl}/antwort/${sign("antwort", { uid: userId, rid: requestId }, ctx.secret, ANSWER_TTL)}`;
+
+/** Wer darf mit diesem Antwort-Link auf welche Anfrage? null = ungültig, abgelaufen, Konto gelöscht oder nicht beteiligt. */
+export async function openAnswer(ctx: Ctx, token: string, now = Date.now()) {
+  const t = verify<{ uid: number; rid: number }>(token, "antwort", ctx.secret, now);
+  const req = t && (await loadRequest(ctx.db, t.rid));
+  if (!req) return null;
+  const user = [req.customer, req.craftsman].find((u) => u.id === t.uid && !u.deletedAt);
+  return user ? { user, requestId: req.id } : null;
+}
+
+/**
+ * Benachrichtigt die jeweils andere Partei. Ein Mailfehler darf die bereits gespeicherte Aktion nicht kippen.
+ * `answer`: Es geht um den Termin – der Link führt ohne Anmeldung direkt zur Anfrage.
+ */
+async function notifyOther(ctx: Ctx, req: Parties, user: User, subject: string, extra?: string, answer = false) {
   const other = req.customerId === user.id ? req.craftsman : req.customer;
   if (other.deletedAt) return; // gelöschtes Konto: keine Mail an die Platzhalter-Adresse
   try {
-    await ctx.send(other.email, subject, `${subject}\n\n${extra ? `${extra}\n\n` : ""}Anfrage: ${req.description}\n\n${ctx.appUrl}`);
+    await ctx.send(other.email, subject, `${subject}\n\n${extra ? `${extra}\n\n` : ""}Anfrage: ${req.description}\n\n${
+      answer ? `Ansehen und antworten (ohne Anmeldung, 7 Tage gültig):\n${answerUrl(ctx, other.id, req.id)}` : ctx.appUrl}`);
   } catch (e) {
     console.error("Mailversand fehlgeschlagen", e);
   }
@@ -65,83 +88,170 @@ export function turnOf(
   return mine ? "du" : "gegenseite";
 }
 
+/** Dasselbe wie turnOf(…) === "du", aber in SQL – für Sortierung und Zähler (requests.test.ts vergleicht beide). */
+function myTurn(ctx: Ctx, user: User) {
+  const proposed = (by?: SQL) =>
+    exists(ctx.db.select({ id: options.id }).from(options).where(and(eq(options.requestId, requests.id), eq(options.rejected, false), by)));
+  const turn = user.role === "handwerker" ? or(proposed(ne(options.proposedById, user.id)), sql`not ${proposed()}`) : proposed(ne(options.proposedById, user.id));
+  return and(isOpen, turn)!;
+}
+const isOpen = and(isNull(requests.chosenOptionId), isNull(requests.cancelledAt))!;
+const mine = (user: User) => eq(user.role === "kunde" ? requests.customerId : requests.craftsmanId, user.id);
+
+/** Bei wie vielen Anfragen ist der User am Zug? */
+export const countMyTurn = (ctx: Ctx, user: User) => ctx.db.$count(requests, and(mine(user), myTurn(ctx, user)));
+
+// Formularwerte sind Berliner Ortszeit; Date-Objekte (angetippte Zeiten, Tests) werden direkt übernommen.
+const LocalDate = z.preprocess((v) => (typeof v === "string" ? parseLocal(v) : v), z.date("Ungültiges Datum"));
+const span = { start: LocalDate, end: LocalDate };
+type Span = { start: Date; end: Date };
+const forward = (o: Span) => o.end > o.start;
+const notTooLong = (o: Span) => o.end.getTime() - o.start.getTime() <= 31 * DAY;
+const MAX_WINDOWS = 30;
+
+const Window = z.object(span).refine(forward, "Ende muss nach Beginn liegen").refine(notTooLong, "Zeitraum zu lang (höchstens 31 Tage)");
 const RequestInput = z.object({
   craftsmanId: z.coerce.number().int(),
   description: z.string().trim().min(1, "Beschreibung fehlt").max(2000),
-  urgency: z.enum(CATEGORIES, "Dringlichkeit fehlt"),
+  notfall: z.boolean().default(false),
+  zeiten: z.array(Window).max(MAX_WINDOWS, `Höchstens ${MAX_WINDOWS} Zeiten`).default([]),
 });
+
+/**
+ * Wirft, wenn eine Zeit vergangen oder beim Handwerker nicht frei ist. In einem Zeitfenster des Kunden genügt eine freie
+ * Stunde (der Handwerker sucht sich darin eine Uhrzeit aus), alles andere muss ganz frei sein.
+ */
+async function assertOffer(ctx: Ctx, craftsmanId: number, user: User, zeiten: (Span & { kind: string })[], now: Date) {
+  if (zeiten.some((z) => z.start <= now)) throw new UserError("Vorschlag liegt in der Vergangenheit");
+  if (zeiten.some((z) => z.end.getTime() - now.getTime() > 3650 * DAY)) throw new UserError("Zeiten gehen höchstens 10 Jahre im Voraus");
+  const times = zeiten.flatMap((z) => [z.start.getTime(), z.end.getTime()]);
+  const cal = await loadCalendar(ctx, craftsmanId, new Date(Math.min(...times)), new Date(Math.max(...times)));
+  for (const z of zeiten) {
+    const anyHour = user.role === "kunde" && z.kind === "zeitfenster" && freeStarts(cal, z.start, z.end, DURATIONS[0], now, 1).length > 0;
+    const reason = !anyHour && conflict(cal, z.start, z.end);
+    if (reason) throw new UserError(reasonFor(user, reason));
+  }
+}
 
 const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"]; // kein SVG (könnte Skripte enthalten)
 const Images = z
   .array(z.file().max(10_000_000, "Bild zu groß (max. 10 MB)").mime(IMAGE_TYPES, "Nur JPEG, PNG, WebP oder GIF"))
   .max(5, "Höchstens 5 Bilder");
 
-export async function createRequest(ctx: Ctx, user: User, input: unknown, files: unknown = []) {
+/**
+ * Anfrage mit Wunschzeiten (`zeiten`) oder als Notfall (= ein Fenster über die nächsten 24 h). Die Dringlichkeit ergibt sich
+ * daraus. Wunschzeiten sind Vorschläge des Kunden: Der Handwerker kann darin sofort fest zusagen (pickTime).
+ */
+export async function createRequest(ctx: Ctx, user: User, input: unknown, files: unknown = [], now = new Date()) {
   if (user.role !== "kunde") deny();
-  const data = RequestInput.parse(input);
+  const { notfall, zeiten, ...data } = RequestInput.parse(input);
   const photos = Images.parse(files);
+  if (!notfall && !zeiten.length) throw new UserError("Bitte mindestens eine Zeit antippen");
   ctx.limit(`request:${user.id}`, 10, DAY); // Anfragen lösen Mails mit Freitext aus → Spam-Bremse
   const craftsman = await ctx.db.query.users.findFirst({
     where: and(eq(users.id, data.craftsmanId), eq(users.role, "handwerker"), isNull(users.deletedAt)),
   });
   if (!craftsman) throw new UserError("Handwerker unbekannt");
-  if (RESTRICTED.includes(data.urgency) && !user.phoneHash) throw new UserError(PHONE_REQUIRED);
-  if (RESTRICTED.includes(data.urgency) && (await standingOf(ctx, user.id)).locked)
+  if (notfall && !craftsman.notfall) throw new UserError("Dieser Handwerker nimmt keine Notfälle an");
+  const urgency = notfall ? "notfall" : urgencyOf(zeiten, now);
+  if (RESTRICTED.includes(urgency) && !user.phoneHash) throw new UserError(PHONE_REQUIRED);
+  if (RESTRICTED.includes(urgency) && (await standingOf(ctx, user.id)).locked)
     throw new UserError("Wegen zu vieler unpassender Dringlichkeitsangaben sind Notfall- und kurzfristige Anfragen vorübergehend gesperrt");
+  const windows = (notfall ? [{ start: now, end: new Date(now.getTime() + DAY) }] : zeiten).map((z) => ({ ...z, kind: "zeitfenster" as const }));
+  // Beim Notfall entscheidet der Handwerker selbst, ob er etwas frei macht; beim Zusagen wird voll geprüft.
+  if (!notfall) {
+    await assertOffer(ctx, craftsman.id, user, windows, now);
+    if (windows.some((w) => dayKey(w.start) === dayKey(now))) throw new UserError("Heute geht nur als Notfall – bitte Zeiten ab morgen wählen");
+  }
   const earlier = await ctx.db.query.requests.findFirst({
     where: and(eq(requests.customerId, user.id), eq(requests.craftsmanId, craftsman.id), isNotNull(requests.chosenOptionId), isNull(requests.cancelledAt)),
   });
-  const conditions = conditionsFor(craftsman.pricing ?? {}, { urgency: data.urgency, firstCustomer: !earlier });
-  const [row] = await ctx.db.insert(requests).values({ ...data, conditions, customerId: user.id }).returning();
-  if (photos.length) {
-    const values = await Promise.all(photos.map(async (f) => ({ requestId: row.id, mime: f.type, data: Buffer.from(await f.arrayBuffer()) })));
-    await ctx.db.insert(images).values(values);
-  }
-  const subject = `Neue Anfrage von ${user.name} – ${CATEGORY_LABELS[data.urgency]}`;
-  await notifyOther(ctx, { ...row, customer: user, craftsman }, user, subject);
+  const conditions = conditionsFor(craftsman.pricing ?? {}, { urgency, firstCustomer: !earlier });
+  const photoRows = await Promise.all(photos.map(async (f) => ({ mime: f.type, data: Buffer.from(await f.arrayBuffer()) })));
+  // Eine Batch-Anweisung = atomar: nie eine Anfrage ohne ihre Zeiten oder Fotos. Die eben angelegte Anfrage hat die höchste ID.
+  const requestId = sql`(select max(${requests.id}) from ${requests})`;
+  const [[row]] = await ctx.db.batch([
+    ctx.db.insert(requests).values({ ...data, urgency, conditions, customerId: user.id }).returning(),
+    ctx.db.insert(options).values(windows.map((w) => ({ ...w, requestId, proposedById: user.id }))),
+    ...(photoRows.length ? [ctx.db.insert(images).values(photoRows.map((p) => ({ ...p, requestId })))] : []),
+  ]);
+  const wishes = notfall ? "So schnell wie möglich (in den nächsten 24 Stunden)" : `Wunschzeiten:\n${listTimes(windows)}`;
+  await notifyOther(ctx, { ...row, customer: user, craftsman }, user, `Neue Anfrage von ${user.name} – ${CATEGORY_LABELS[urgency]}`, wishes, true);
   return row;
 }
 
-// Formularwerte sind Berliner Ortszeit; Date-Objekte (Tests) werden direkt übernommen.
-const LocalDate = z.preprocess((v) => (typeof v === "string" ? parseLocal(v) : v), z.date("Ungültiges Datum"));
+const listTimes = (times: Span[]) =>
+  times.toSorted((a, b) => a.start.getTime() - b.start.getTime()).map((t) => `• ${formatRange(t.start, t.end)}`).join("\n");
 
-const OptionInput = z
-  .object({
-    requestId: z.coerce.number().int(),
-    kind: z.enum(["termin", "zeitfenster"]),
-    start: LocalDate,
-    end: LocalDate,
-  })
-  .refine((o) => o.end > o.start, "Ende muss nach Beginn liegen");
+const ProposalInput = z.object({
+  requestId: z.coerce.number().int(),
+  zeiten: z
+    .array(
+      z.object({ kind: z.enum(["termin", "zeitfenster"]), ...span })
+        .refine(forward, "Ende muss nach Beginn liegen")
+        .refine(notTooLong, "Zeitraum zu lang (höchstens 31 Tage)"),
+    )
+    .min(1, "Bitte mindestens eine Zeit auswählen")
+    .max(MAX_WINDOWS, `Höchstens ${MAX_WINDOWS} Zeiten`),
+});
 
-/** Vorschlag (Handwerker) oder Gegenvorschlag (Kunde). */
-export async function proposeOption(ctx: Ctx, user: User, input: unknown, now = new Date()) {
-  const data = OptionInput.parse(input);
-  if (data.start <= now) throw new UserError("Vorschlag liegt in der Vergangenheit");
-  const req = active(participant(await loadRequest(ctx.db, data.requestId), user));
+/** Legt einen Vorschlag an – aber nur, wenn `where` auf seine Anfrage zutrifft (eine einzige, atomare Anweisung). */
+function insertOptionIf(ctx: Ctx, o: Omit<typeof options.$inferInsert, "requestId">, where: SQL) {
+  return ctx.db
+    .insert(options)
+    .select(
+      ctx.db // Reihenfolge wie in der Tabelle
+        .select({
+          id: sql<number>`null`.as("id"),
+          requestId: requests.id,
+          proposedById: sql<number>`${o.proposedById}`.as("by"),
+          kind: sql<typeof o.kind>`${o.kind}`.as("kind"),
+          start: sql<Date>`${sql.param(o.start, options.start)}`.as("start"),
+          end: sql<Date>`${sql.param(o.end, options.end)}`.as("end"),
+          rejected: sql<boolean>`0`.as("rejected"),
+        })
+        .from(requests)
+        .where(where),
+    )
+    .returning();
+}
+
+/**
+ * Vorschläge (Handwerker) oder Gegenvorschläge (Kunde) – mehrere auf einmal, mit einer Mail. Sie ersetzen die offenen
+ * Vorschläge der Gegenseite: So ist beim Termin immer genau eine Seite dran.
+ */
+export async function proposeOptions(ctx: Ctx, user: User, input: unknown, now = new Date()) {
+  const { requestId, zeiten } = ProposalInput.parse(input);
+  const req = active(participant(await loadRequest(ctx.db, requestId), user));
   if (req.chosenOptionId) throw new UserError("Anfrage ist bereits bestätigt");
-  await assertBookable(ctx, req.craftsmanId, data.start, data.end); // Blocker, Überschneidung, Tageskapazität
-  const [row] = await ctx.db.insert(options).values({ ...data, proposedById: user.id }).returning();
-  // Wurde die Anfrage zwischen Prüfung und Insert durch einen anderen Vorschlag bestätigt? Dann zurückrollen.
-  const after = await loadRequest(ctx.db, req.id);
-  if (after?.chosenOptionId && after.chosenOptionId !== row.id) {
-    await ctx.db.delete(options).where(eq(options.id, row.id));
-    throw new UserError("Anfrage ist bereits bestätigt");
-  }
-  await notifyOther(ctx, req, user, `Neuer Terminvorschlag von ${user.name}`);
-  return row;
+  if (user.id === req.craftsmanId && zeiten.length > 6) throw new UserError("Höchstens 6 Zeiten");
+  await assertOffer(ctx, req.craftsmanId, user, zeiten, now);
+  const stillOpen = and(eq(requests.id, req.id), isOpen)!;
+  const [, ...inserted] = await ctx.db.batch([
+    ctx.db
+      .update(options)
+      .set({ rejected: true })
+      .where(and(
+        eq(options.requestId, req.id), ne(options.proposedById, user.id), eq(options.rejected, false),
+        exists(ctx.db.select({ id: requests.id }).from(requests).where(stillOpen)),
+      )),
+    ...zeiten.map((z) => insertOptionIf(ctx, { ...z, proposedById: user.id }, stillOpen)),
+  ]);
+  const rows = inserted.flat();
+  if (!rows.length) throw new UserError("Anfrage wurde inzwischen geändert – bitte neu laden");
+  await notifyOther(ctx, req, user, `${rows.length > 1 ? "Neue Terminvorschläge" : "Neuer Terminvorschlag"} von ${user.name}`, listTimes(rows), true);
+  return rows;
 }
 
-export async function chooseOption(ctx: Ctx, user: User, optionId: number) {
-  const opt = await ctx.db.query.options.findFirst({ where: eq(options.id, optionId) });
-  if (!opt) deny();
-  const req = active(participant(await loadRequest(ctx.db, opt.requestId), user));
-  if (opt.proposedById === user.id) throw new UserError("Eigene Vorschläge kann nur die Gegenseite annehmen");
-  if (opt.rejected) throw new UserError("Vorschlag wurde abgelehnt");
-  await assertBookable(ctx, req.craftsmanId, opt.start, opt.end); // Kalender kann sich seit dem Vorschlag geändert haben
-  // Bedingtes Update = atomar, auch bei Doppelklick, gleichzeitigem Ablehnen oder gleichzeitiger Annahme einer anderen
-  // Anfrage. Alle Prüfungen stecken als Unterabfragen in EINER Anweisung (keine Transaktion nötig).
-  const stillOpen = ctx.db.select().from(options).where(and(eq(options.id, opt.id), eq(options.rejected, false)));
+type Loaded = NonNullable<Awaited<ReturnType<typeof loadRequest>>>;
+
+/**
+ * Bedingung und Konditionen für eine Bestätigung von `slot`. Alle Prüfungen stecken als Unterabfragen in EINER Anweisung –
+ * atomar auch bei Doppelklick, gleichzeitigem Ablehnen/Storno oder gleichzeitiger Annahme einer anderen Anfrage.
+ * `basisId`: der Vorschlag, auf den sich die Zusage stützt (bei pickTime das Wunschfenster) – er muss noch offen sein.
+ */
+function confirmation(ctx: Ctx, req: Loaded, slot: Span, basisId: number) {
+  const stillOpen = ctx.db.select().from(options).where(and(eq(options.id, basisId), eq(options.rejected, false)));
   const other = alias(requests, "other");
   const chosen = alias(options, "chosen");
   const confirmed = and(isNotNull(other.chosenOptionId), isNull(other.cancelledAt), ne(other.id, req.id));
@@ -150,24 +260,79 @@ export async function chooseOption(ctx: Ctx, user: User, optionId: number) {
     .select({ id: other.id })
     .from(other)
     .innerJoin(chosen, eq(chosen.id, other.chosenOptionId))
-    .where(and(confirmed, eq(other.craftsmanId, req.craftsmanId), lt(chosen.start, opt.end), gt(chosen.end, opt.start)));
+    .where(and(confirmed, eq(other.craftsmanId, req.craftsmanId), lt(chosen.start, slot.end), gt(chosen.end, slot.start)));
   // anderer bestätigter Auftrag desselben Kunden beim Handwerker → kein Erstkundenrabatt (auch bei parallelen Anfragen nur einmal)
   const repeat = ctx.db
     .select({ id: other.id })
     .from(other)
     .where(and(confirmed, eq(other.customerId, req.customerId), eq(other.craftsmanId, req.craftsmanId)));
   const withoutFirst = JSON.stringify(req.conditions.filter((c) => c.kind !== "erstkunde"));
-  const [row] = await ctx.db
-    .update(requests)
-    .set({ chosenOptionId: opt.id, conditions: sql`CASE WHEN ${exists(repeat)} THEN ${withoutFirst} ELSE ${requests.conditions} END` })
-    .where(and(eq(requests.id, req.id), isNull(requests.chosenOptionId), isNull(requests.cancelledAt), exists(stillOpen), notExists(clash)))
-    .returning();
+  return {
+    where: and(eq(requests.id, req.id), isOpen, exists(stillOpen), notExists(clash))!,
+    conditions: sql`CASE WHEN ${exists(repeat)} THEN ${withoutFirst} ELSE ${requests.conditions} END`,
+  };
+}
+
+/** Nach einer Bestätigung: Hat sie nicht geklappt, eine möglichst genaue Meldung – sonst Mail mit dem Termin. */
+async function confirmed<T>(ctx: Ctx, req: Loaded, user: User, slot: Span, row: T | undefined): Promise<T> {
   if (!row) {
-    await assertBookable(ctx, req.craftsmanId, opt.start, opt.end); // präzise Meldung, falls inzwischen belegt
-    throw new UserError("Es wurde bereits ein Vorschlag gewählt");
+    await assertBookable(ctx, req.craftsmanId, slot.start, slot.end, user); // passende Meldung, falls inzwischen belegt
+    throw new UserError("Die Anfrage wurde bereits bestätigt oder geändert – bitte neu laden");
   }
-  await notifyOther(ctx, req, user, `Termin bestätigt von ${user.name}`);
+  await notifyOther(ctx, req, user, `Termin bestätigt von ${user.name}`, `Termin: ${formatRange(slot.start, slot.end)}`, true);
   return row;
+}
+
+/** Vorschlag der Gegenseite annehmen. `requestId` muss passen – daran hängt, was ein Antwort-Link darf. */
+export async function chooseOption(ctx: Ctx, user: User, requestId: number, optionId: number, now = new Date()) {
+  const opt = await ctx.db.query.options.findFirst({ where: and(eq(options.id, optionId), eq(options.requestId, requestId)) });
+  if (!opt) deny();
+  const req = active(participant(await loadRequest(ctx.db, requestId), user));
+  if (opt.proposedById === user.id) throw new UserError("Eigene Vorschläge kann nur die Gegenseite annehmen");
+  if (opt.proposedById === req.customerId && opt.kind === "zeitfenster") throw new UserError("Bitte eine Uhrzeit in der Wunschzeit auswählen");
+  if (opt.rejected) throw new UserError("Vorschlag wurde abgelehnt");
+  if (req.chosenOptionId) throw new UserError("Anfrage ist bereits bestätigt");
+  if (opt.start <= now) throw new UserError("Vorschlag liegt in der Vergangenheit");
+  await assertBookable(ctx, req.craftsmanId, opt.start, opt.end, user); // Kalender kann sich seit dem Vorschlag geändert haben
+  const { where, conditions } = confirmation(ctx, req, opt, opt.id);
+  const [row] = await ctx.db.update(requests).set({ chosenOptionId: opt.id, conditions }).where(where).returning();
+  return confirmed(ctx, req, user, opt, row);
+}
+
+const PickInput = z.object({
+  requestId: z.coerce.number().int(),
+  start: LocalDate,
+  minutes: z.coerce.number().refine((m): m is Duration => DURATIONS.includes(m as Duration), "Ungültige Dauer"),
+});
+
+/**
+ * „Ein Tipp, und der Termin steht“: Der Handwerker wählt eine Uhrzeit innerhalb einer offenen Wunschzeit des Kunden.
+ * Der hat mit der Wunschzeit schon zugestimmt – der Termin ist sofort bestätigt.
+ */
+export async function pickTime(ctx: Ctx, user: User, input: unknown, now = new Date()) {
+  const { requestId, start, minutes } = PickInput.parse(input);
+  const req = active(participant(await loadRequest(ctx.db, requestId), user));
+  if (req.craftsmanId !== user.id) deny();
+  if (req.chosenOptionId) throw new UserError("Anfrage ist bereits bestätigt");
+  if (start <= now) throw new UserError("Diese Zeit liegt in der Vergangenheit");
+  const slot = { start, end: new Date(start.getTime() + minutes * 60_000) };
+  const wish = await ctx.db.query.options.findFirst({
+    where: and(
+      eq(options.requestId, req.id), eq(options.proposedById, req.customerId), eq(options.kind, "zeitfenster"), eq(options.rejected, false),
+      lte(options.start, slot.start), gte(options.end, slot.end),
+    ),
+  });
+  if (!wish) throw new UserError("Diese Zeit liegt in keiner offenen Wunschzeit des Kunden");
+  await assertBookable(ctx, req.craftsmanId, slot.start, slot.end, user);
+  const { where, conditions } = confirmation(ctx, req, slot, wish.id);
+  // Termin anlegen und bestätigen in einem Batch mit derselben Bedingung: entweder beides oder nichts.
+  const [, [row]] = await ctx.db.batch([
+    insertOptionIf(ctx, { ...slot, kind: "termin", proposedById: user.id }, where),
+    ctx.db.update(requests)
+      .set({ chosenOptionId: sql`(select max(${options.id}) from ${options})`, conditions }) // = der eben angelegte Termin
+      .where(where).returning(),
+  ]);
+  return confirmed(ctx, req, user, slot, row);
 }
 
 /** Lehnt alle offenen Vorschläge der Gegenseite ab. */
@@ -188,11 +353,11 @@ export async function rejectOptions(ctx: Ctx, user: User, requestId: number) {
     )
     .returning();
   if (!rejected.length) throw new UserError("Keine offenen Vorschläge");
-  await notifyOther(ctx, req, user, `${user.name} hat die Vorschläge abgelehnt`);
+  await notifyOther(ctx, req, user, `${user.name} hat die Vorschläge abgelehnt`, undefined, true);
 }
 
 /**
- * Handwerker bewertet einmalig die Dringlichkeits-Selbsteinschätzung des Kunden – jederzeit, auch ohne Annahme
+ * Handwerker bewertet einmalig die Dringlichkeit der Anfrage – jederzeit, auch ohne Annahme
  * oder nach Storno (gerade übertriebene Notfälle nimmt er oft nicht an). Mail an den Kunden, ggf. mit Sperrhinweis.
  */
 export async function rateUrgency(ctx: Ctx, user: User, requestId: number, rating: unknown) {
@@ -296,6 +461,25 @@ export function canCancel(
   return !!chosen && chosen.start.getTime() - now.getTime() >= DAY;
 }
 
+/**
+ * Erledigt = storniert oder der Termin ist vorbei, und dieser User hat nichts mehr zu entscheiden: kein offener oder noch
+ * möglicher Einspruch, keine fehlende Bewertung einer dringenden Anfrage oder eines gesperrten Kunden (`locked`; ein 👍
+ * hebt die Sperre auf). Erledigte Karten sind eingeklappt.
+ */
+export function isDone(
+  r: Pick<typeof requests.$inferSelect, "cancelledAt" | "chosenOptionId" | "craftsmanId" | "urgency" | "urgencyRating" | "appeal"> & { options: { id: number; end: Date }[] },
+  userId: number,
+  now = new Date(),
+  locked = false,
+) {
+  const over = r.options.some((o) => o.id === r.chosenOptionId && o.end <= now);
+  if (!r.cancelledAt && !over) return false;
+  if (r.appeal === "offen") return false;
+  return userId === r.craftsmanId
+    ? !((locked || RESTRICTED.includes(r.urgency)) && !r.urgencyRating)
+    : !(r.urgencyRating && APPEALABLE.includes(r.urgencyRating) && !r.appeal);
+}
+
 /** Kunde storniert seine Anfrage (bzw. zieht sie zurück) – Mail an den Handwerker. */
 export async function cancelRequest(ctx: Ctx, user: User, requestId: number, now = new Date()) {
   const req = participant(await loadRequest(ctx.db, requestId), user);
@@ -320,22 +504,35 @@ export async function cancelRequest(ctx: Ctx, user: User, requestId: number, now
   return row;
 }
 
-/** Ein Foto – nur für Kunde und Handwerker der Anfrage. */
-export async function loadImage(ctx: Ctx, user: User, id: number) {
+/** Ein Foto – nur für Kunde und Handwerker der Anfrage. Mit `requestId` (Antwort-Link) nur aus dieser Anfrage. */
+export async function loadImage(ctx: Ctx, user: User, id: number, requestId?: number) {
   const img = await ctx.db.query.images.findFirst({ where: eq(images.id, id), with: { request: true } });
   if (!img || (img.request.customerId !== user.id && img.request.craftsmanId !== user.id)) deny();
+  if (requestId !== undefined && img.requestId !== requestId) deny();
   return img;
 }
 
-/** Anfragen des Users, neueste zuerst – Seite `page` (ab 1) zu je PAGE_SIZE; `.more` = es gibt eine nächste Seite. */
+// Alles, was eine Anfragekarte zeigt
+const card = {
+  customer: true, craftsman: true, options: { orderBy: options.start }, images: { columns: { id: true } },
+} as const;
+
+/** Anfragen des Users – Seite `page` (ab 1) zu je PAGE_SIZE; `.more` = es gibt eine nächste Seite.
+ *  Zuerst die, bei denen er am Zug ist, dann die übrigen offenen, dann der Rest; jeweils neueste zuerst. */
 export function listRequests(ctx: Ctx, user: User, page = 1) {
   return paged(page, (limit, offset) =>
     ctx.db.query.requests.findMany({
-      where: eq(user.role === "kunde" ? requests.customerId : requests.craftsmanId, user.id),
-      with: { customer: true, craftsman: true, options: { orderBy: options.start }, images: { columns: { id: true } } },
-      orderBy: desc(requests.id),
+      where: mine(user),
+      with: card,
+      orderBy: [desc(myTurn(ctx, user)), desc(isOpen), desc(requests.id)],
       limit,
       offset,
     }),
   );
+}
+export type RequestCard = Awaited<ReturnType<typeof listRequests>>[number];
+
+/** Eine Anfrage, wie listRequests sie liefert – nur für Beteiligte. */
+export async function getRequest(ctx: Ctx, user: User, id: number): Promise<RequestCard> {
+  return participant(await ctx.db.query.requests.findFirst({ where: eq(requests.id, id), with: card }), user);
 }

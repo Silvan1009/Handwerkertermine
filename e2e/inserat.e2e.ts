@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { registerAndLogin } from "./helpers";
+import { folgen, registerAndLogin } from "./helpers";
 
 // Nur frische Nutzer (registerAndLogin) – Seed-Nutzer bleiben unverändert.
 const errors: string[] = [];
@@ -15,16 +15,29 @@ test("Handwerker pflegt Verfügbarkeit und Rabatte auf der Inseratsseite", async
   await expect(hw.locator("[name=notfall]")).toHaveCount(0);
   await expect(hw.getByRole("link", { name: "Inserat prüfen" })).toHaveAttribute("href", "/inserat");
 
-  await hw.getByRole("link", { name: "🛠️ Inserat" }).click();
+  await folgen(hw.getByRole("link", { name: "🛠️ Inserat" }));
   await expect(hw).toHaveURL(/\/inserat$/);
   await expect(hw.getByRole("link", { name: "🛠️ Inserat" })).toHaveAttribute("aria-current", "page");
 
   const verfuegbar = form(hw, "Verfügbarkeit");
-  await verfuegbar.locator("[name=notfall]").selectOption("frei");
+  await expect(verfuegbar).toContainText("Kunden sehen gerade: frei ab"); // ergibt sich aus dem Kalender
+  await expect(verfuegbar.locator("select")).toHaveCount(0); // keine Ampeln mehr
+  await verfuegbar.locator("[name=notfall]").check();
+  await verfuegbar.locator("[name=maxPerDay]").fill("3");
   await verfuegbar.getByRole("button", { name: "Speichern" }).click();
   await expect(hw.getByText("✅ Verfügbarkeit gespeichert")).toBeVisible();
   await hw.goto("/inserat");
-  await expect(verfuegbar.locator("[name=notfall]")).toHaveValue("frei");
+  await expect(verfuegbar.locator("[name=notfall]")).toBeChecked();
+  await expect(verfuegbar.locator("[name=maxPerDay]")).toHaveValue("3");
+  // ungültige Zahl (am Browser vorbei) → Fehler, nichts davon wird gespeichert
+  await verfuegbar.evaluate((f: HTMLFormElement) => void (f.noValidate = true));
+  await verfuegbar.locator("[name=notfall]").uncheck();
+  await verfuegbar.locator("[name=maxPerDay]").fill("99");
+  await verfuegbar.getByRole("button", { name: "Speichern" }).click();
+  await expect(hw.getByText("❌ Termine pro Tag: ganze Zahl von 1 bis 50")).toBeVisible();
+  await hw.goto("/inserat");
+  await expect(verfuegbar.locator("[name=notfall]")).toBeChecked();
+  await expect(verfuegbar.locator("[name=maxPerDay]")).toHaveValue("3");
 
   const preise = form(hw, "Rabatte & Aufschläge");
   await preise.locator("[name=notfall_value]").fill("50");

@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Ctx } from "./context";
-import { users } from "./db/schema";
+import { users, type Category } from "./db/schema";
 import { eq } from "drizzle-orm";
-import { chooseOption, createRequest, listRequests, loadImage, proposeOption, rateUrgency, rejectOptions, statusOf, turnOf, type User } from "./requests";
-import { testCtx } from "./test-ctx";
+import { createRequest, isDone, listRequests, loadImage, rateUrgency, rejectOptions, statusOf, turnOf, type User } from "./requests";
+import { chooseOption, proposeOption, testCtx, wunsch } from "./test-ctx";
 import { standingOf } from "./urgency";
 
 const now = new Date(2030, 0, 1);
@@ -21,20 +21,20 @@ beforeEach(async () => {
     .values([
       { name: "K1", email: "k1@x.de", role: "kunde", phoneHash: "k1" }, // bestätigte Nummer: Notfall erlaubt
       { name: "K2", email: "k2@x.de", role: "kunde" },
-      { name: "H1", email: "h1@x.de", role: "handwerker" },
+      { name: "H1", email: "h1@x.de", role: "handwerker", notfall: true },
       { name: "H2", email: "h2@x.de", role: "handwerker" },
     ])
     .returning();
 });
 
-const anfrage = (urgency = "normal") =>
-  createRequest(ctx, kunde, { craftsmanId: handwerker.id, description: "Wasserhahn tropft", urgency });
+const anfrage = (urgency: Category = "normal") =>
+  createRequest(ctx, kunde, { craftsmanId: handwerker.id, description: "Wasserhahn tropft", ...wunsch(urgency) });
 const status = async () => statusOf((await listRequests(ctx, kunde))[0]);
 const mailTo = () => mails.map((m) => `${m.to}: ${m.subject}`);
 
 it("Ablauf: Anfrage → Vorschläge → Auswahl, jeweils mit Mail an die Gegenseite", async () => {
   const r = await anfrage();
-  expect(await status()).toBe("wartet auf Vorschlag");
+  expect(await status()).toBe("Vorschläge offen"); // die Wunschzeiten des Kunden
 
   const a = await proposeOption(ctx, handwerker, opt(r.id, 8), now);
   await proposeOption(ctx, handwerker, { ...opt(r.id, 13), kind: "zeitfenster" }, now);
@@ -79,8 +79,8 @@ it("Mailfehler kippt die Aktion nicht", async () => {
 
 describe("Berechtigungen", () => {
   it("nur Kunden fragen an, nur bei Handwerkern", async () => {
-    await expect(createRequest(ctx, handwerker, { craftsmanId: handwerker.id, description: "x", urgency: "normal" })).rejects.toThrow("Nicht erlaubt");
-    await expect(createRequest(ctx, kunde, { craftsmanId: andererKunde.id, description: "x", urgency: "normal" })).rejects.toThrow("unbekannt");
+    await expect(createRequest(ctx, handwerker, { craftsmanId: handwerker.id, description: "x", ...wunsch("normal") })).rejects.toThrow("Nicht erlaubt");
+    await expect(createRequest(ctx, kunde, { craftsmanId: andererKunde.id, description: "x", ...wunsch("normal") })).rejects.toThrow("unbekannt");
   });
   it("Unbeteiligte können weder vorschlagen, wählen noch ablehnen", async () => {
     const r = await anfrage();
@@ -114,15 +114,20 @@ describe("Regeln", () => {
 });
 
 describe("Dringlichkeit & Bewertung", () => {
-  const bestaetigt = async (urgency = "normal") => {
+  const bestaetigt = async (urgency: Category = "normal") => {
     const r = await anfrage(urgency);
     const o = await proposeOption(ctx, handwerker, opt(r.id, 6 + 2 * r.id), now); // je Anfrage eigene Uhrzeit (keine Überschneidung)
     await chooseOption(ctx, kunde, o.id);
     return r;
   };
 
-  it("Dringlichkeit ist Pflicht", async () => {
-    await expect(createRequest(ctx, kunde, { craftsmanId: handwerker.id, description: "x" })).rejects.toThrow("Dringlichkeit");
+  it("Wunschzeit oder Notfall ist Pflicht – die Dringlichkeit ergibt sich daraus und lässt sich nicht vorgeben", async () => {
+    const basis = { craftsmanId: handwerker.id, description: "x" };
+    await expect(createRequest(ctx, kunde, basis)).rejects.toThrow("mindestens eine Zeit");
+    for (const u of ["notfall", "kurzfristig", "normal", "spaet"] as const)
+      expect((await createRequest(ctx, kunde, { ...basis, urgency: "spaet", ...wunsch(u) })).urgency).toBe(u);
+    const beide = { zeiten: [...wunsch("spaet").zeiten!, ...wunsch("kurzfristig").zeiten!] };
+    expect((await createRequest(ctx, kunde, { ...basis, ...beide })).urgency).toBe("spaet");
   });
 
   it("nur der Handwerker bewertet, jederzeit (auch vor Bestätigung), nur einmal", async () => {
@@ -211,7 +216,7 @@ describe("Gleichzeitige Aktionen bleiben konsistent", () => {
 describe("Fotos", () => {
   const png = (bytes = 10, type = "image/png") => new File([new Uint8Array(bytes)], "foto.png", { type });
   const mitFotos = (files: unknown) =>
-    createRequest(ctx, kunde, { craftsmanId: handwerker.id, description: "Riss in der Wand", urgency: "normal" }, files);
+    createRequest(ctx, kunde, { craftsmanId: handwerker.id, description: "Riss in der Wand", ...wunsch("normal") }, files);
 
   it("werden mit der Anfrage gespeichert und nur den Beteiligten ausgeliefert", async () => {
     await mitFotos([png(), png(20)]);
@@ -266,5 +271,29 @@ describe("turnOf: wer ist beim Termin am Zug?", () => {
   it("ohne offenen Vorschlag (neu oder alles abgelehnt) ist der Handwerker dran", () => {
     expect(beide(r([]))).toEqual({ kunde: "gegenseite", handwerker: "du" });
     expect(beide(r([o(HW, true), o(KUNDE, true)]))).toEqual({ kunde: "gegenseite", handwerker: "du" });
+  });
+});
+
+describe("isDone: erledigte Karten sind eingeklappt, außer es gibt noch etwas zu entscheiden", () => {
+  const KUNDE = 1, HW = 2;
+  const vorbei = { id: 7, end: now };
+  const r = { craftsmanId: HW, cancelledAt: null, chosenOptionId: 7, urgency: "normal" as const, urgencyRating: null, appeal: null, options: [vorbei] };
+  it.each<[string, Parameters<typeof isDone>[0], boolean, boolean]>([
+    ["Termin vorbei", r, true, true],
+    ["Termin läuft noch", { ...r, options: [{ id: 7, end: new Date(now.getTime() + 1) }] }, false, false],
+    ["offen, alter Vorschlag nicht gewählt", { ...r, chosenOptionId: null }, false, false],
+    ["storniert", { ...r, cancelledAt: now, chosenOptionId: null, options: [] }, true, true],
+    ["Notfall noch nicht bewertet", { ...r, urgency: "notfall" }, true, false],
+    ["Notfall bewertet", { ...r, urgency: "notfall", urgencyRating: "gut" }, true, true],
+    ["Einspruch noch möglich", { ...r, urgencyRating: "schlecht" }, false, true],
+    ["Einspruch offen", { ...r, urgencyRating: "schlecht", appeal: "offen" }, false, false],
+    ["Einspruch entschieden", { ...r, urgencyRating: "schlecht", appeal: "bestaetigt" }, true, true],
+  ])("%s", (_, x, kunde, hw) => {
+    expect([isDone(x, KUNDE, now), isDone(x, HW, now)]).toEqual([kunde, hw]);
+  });
+
+  it("bei einem gesperrten Kunden bleibt die Bewertungsfrage offen sichtbar – ein 👍 hebt die Sperre auf", () => {
+    expect([isDone(r, KUNDE, now, true), isDone(r, HW, now, true)]).toEqual([true, false]);
+    expect(isDone({ ...r, urgencyRating: "gut" }, HW, now, true)).toBe(true);
   });
 });

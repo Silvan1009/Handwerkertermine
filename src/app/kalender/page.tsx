@@ -3,7 +3,9 @@ import { openFlash } from "../../accounts";
 import { currentUser } from "../../auth";
 import { calendarItems, type CalendarItem } from "../../calendar";
 import { ctx } from "../../context";
-import { TZ, dayKey, dayRange, formatLocal } from "../../time";
+import { countMyTurn } from "../../requests";
+import { PARTS, PART_LABELS, type Part } from "../../slots";
+import { dayKey, dayRange, formatLocal, formatTime as hm, parseLocal, weekday } from "../../time";
 import { Flash, Nav } from "../ui";
 import * as a from "./actions";
 
@@ -23,7 +25,6 @@ const addMonths = (monat: string, n: number) => {
 const valid = (s: string | undefined, len: 7 | 10) =>
   s && s.length === len && /^\d{4}-\d{2}(-\d{2})?$/.test(s) && !Number.isNaN(utc(s).getTime()) && keyOf(utc(s)).startsWith(s) ? s : null;
 
-const hm = (d: Date) => d.toLocaleTimeString("de-DE", { timeZone: TZ, hour: "2-digit", minute: "2-digit" });
 const overlaps = (i: CalendarItem, [s, e]: [Date, Date]) => i.start < e && i.end > s;
 
 /** Zeitspanne eines Eintrags aus Sicht des Tages: „08:00–12:00“, „ganzer Tag“ oder mit Datum, wenn er über den Tag hinausreicht. */
@@ -38,6 +39,7 @@ export default async function Kalender({ searchParams }: { searchParams: Promise
   const user = await currentUser();
   if (!user || user.role !== "handwerker") redirect("/");
   const params = await searchParams;
+  const turns = await countMyTurn(ctx, user);
   const f = params.flash ? openFlash(ctx, params.flash) : null; // nur von uns signierte Meldungen anzeigen
   const heute = dayKey(new Date());
   const tag = valid(params.tag, 10) ?? heute;
@@ -45,7 +47,7 @@ export default async function Kalender({ searchParams }: { searchParams: Promise
 
   // Monatsraster: Tage des Monats, davor Leerzellen bis Montag
   const first = utc(monat);
-  const lead = (first.getUTCDay() + 6) % 7;
+  const lead = weekday(`${monat}-01`);
   const count = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
   const days = Array.from({ length: count }, (_, i) => `${monat}-${String(i + 1).padStart(2, "0")}`);
 
@@ -65,11 +67,18 @@ export default async function Kalender({ searchParams }: { searchParams: Promise
 
   const monthLabel = first.toLocaleDateString("de-DE", { timeZone: "UTC", month: "long", year: "numeric" });
   const tagLabel = utc(tag).toLocaleDateString("de-DE", { timeZone: "UTC", weekday: "long", day: "2-digit", month: "2-digit", year: "numeric" });
+  // Blockieren mit einem Tipp; was schon blockiert ist, lässt sich nicht noch einmal antippen
+  const blocks: [art: "ganz" | Part, label: string, range: [Date, Date]][] = [
+    ...(Object.keys(PARTS) as Part[]).map((p): (typeof blocks)[number] =>
+      [p, PART_LABELS[p], [parseLocal(`${tag}T${PARTS[p][0]}`), parseLocal(`${tag}T${PARTS[p][1]}`)]]),
+    ["ganz", "Ganzer Tag", tagRange],
+  ];
+  const isBlocked = ([s, e]: [Date, Date]) => dayItems.some((i) => i.kind === "blocker" && i.start <= s && i.end >= e);
   const hidden = <input type="hidden" name="tag" value={tag} />;
 
   return (
     <>
-      <Nav user={user} path="/kalender" />
+      <Nav user={user} path="/kalender" turns={turns} />
       <h2>📅 Kalender</h2>
       <Flash f={f} />
 
@@ -104,7 +113,7 @@ export default async function Kalender({ searchParams }: { searchParams: Promise
           );
         })}
       </div>
-      <p><small>Zahl = Termine (App + extern){max != null && " / max. pro Tag"} · 🚫 = blockiert · <a href="/kalender">Heute</a></small></p>
+      <p><small>Zahl = Termine (App + extern){max != null && <> / <a href="/inserat">max. pro Tag</a></>} · 🚫 = blockiert · <a href="/kalender">Heute</a></small></p>
 
       </div>
 
@@ -126,48 +135,38 @@ export default async function Kalender({ searchParams }: { searchParams: Promise
         ))}
       </ul>
 
-      <form action={a.externAction} aria-label="Externer Termin" className="card">
-        <h3>📒 Externer Termin</h3>
-        <small>Termine, die nicht über die App vergeben wurden – sie zählen für „Termine pro Tag“.</small>
+      <form action={a.blockAction} aria-label="Blockieren" className="card">
+        <h3>🚫 Mit einem Tipp blockieren</h3>
         {hidden}
-        <div className="felder">
-          <label className="feld">von<input type="time" name="von" defaultValue="08:00" required /></label>
-          <label className="feld">bis<input type="time" name="bis" defaultValue="10:00" required /></label>
+        <div className="knoepfe">
+          {blocks.map(([art, label, range]) => (
+            <button key={art} name="art" value={art} disabled={isBlocked(range)}>{label}</button>
+          ))}
         </div>
-        <label className="feld">Titel (nur für dich sichtbar)<input name="title" maxLength={200} /></label>
-        <button className="primary">Termin eintragen</button>
+        <small>In blockierten Zeiten werden keine App-Termine vereinbart. Kunden sehen nur „belegt“.</small>
       </form>
 
-      <form action={a.blockerAction} aria-label="Blocker" className="card">
-        <h3>🚫 Blocker</h3>
-        <small>In blockierten Zeiten können keine App-Termine vereinbart werden.</small>
-        {hidden}
-        <label className="feld">
-          Zeitraum
-          <select name="art" defaultValue="ganz">
-            <option value="ganz">Ganzer Tag</option>
-            <option value="vormittag">Vormittag (08–12 Uhr)</option>
-            <option value="nachmittag">Nachmittag (12–18 Uhr)</option>
-            <option value="eigene">Eigene Uhrzeit:</option>
-          </select>
-        </label>
-        <div className="felder">
-          <label className="feld">von<input type="time" name="von" /></label>
-          <label className="feld">bis<input type="time" name="bis" /></label>
-        </div>
-        <label className="feld">Grund (optional)<input name="title" maxLength={200} /></label>
-        <button>Blocker eintragen</button>
-      </form>
-
-      <form action={a.maxPerDayAction} aria-label="Termine pro Tag" className="card">
-        <h3>Termine pro Tag</h3>
-        {hidden}
-        <label className="feld">
-          Höchstens so viele Termine (App + extern) pro Tag, leer = unbegrenzt
-          <input type="number" name="maxPerDay" min={1} max={50} defaultValue={max ?? ""} placeholder="unbegrenzt" aria-label="Termine pro Tag" />
-        </label>
-        <button>Speichern</button>
-      </form>
+      <details className="card">
+        <summary>Termin, Uhrzeit oder Urlaub eintragen</summary>
+        <form action={a.entryAction} aria-label="Eintrag">
+          {hidden}
+          <label className="feld">
+            Was?
+            <select name="kind" defaultValue="extern">
+              <option value="extern">📒 Externer Termin (zählt für „Termine pro Tag“)</option>
+              <option value="blocker">🚫 Blocker (Urlaub, ausgebucht …)</option>
+            </select>
+          </label>
+          <div className="felder">
+            <label className="feld">von<input type="time" name="von" /></label>
+            <label className="feld">bis<input type="time" name="bis" /></label>
+          </div>
+          <small>Ohne Uhrzeit gilt der ganze Tag.</small>
+          <label className="feld">Letzter Tag (optional, z. B. Urlaub oder „ausgebucht bis“)<input type="date" name="bisTag" min={tag} /></label>
+          <label className="feld">Titel (optional, nur für dich sichtbar)<input name="title" maxLength={200} /></label>
+          <button className="primary">Eintragen</button>
+        </form>
+      </details>
       </div>
       </div>
     </>

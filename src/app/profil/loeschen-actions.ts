@@ -3,6 +3,7 @@ import { currentUser, endSession } from "../../auth";
 import { ctx } from "../../context";
 import { deleteAccount } from "../../deletion";
 import { userMessage } from "../../errors";
+import { verwerfeEntwurf } from "../entwurf";
 import { back } from "../run";
 
 export async function deleteAccountAction(form: FormData) {
@@ -13,6 +14,7 @@ export async function deleteAccountAction(form: FormData) {
   } catch (e) {
     back({ kind: "error", text: userMessage(e) }, "/profil");
   }
+  verwerfeEntwurf(user.id);
   await endSession();
   back({ kind: "info", text: "Dein Konto wurde gelöscht." });
 }

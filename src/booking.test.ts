@@ -2,8 +2,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import type { Ctx } from "./context";
 import { requests, users } from "./db/schema";
-import { cancelRequest, chooseOption, createRequest, proposeOption, type User } from "./requests";
-import { testCtx } from "./test-ctx";
+import { cancelRequest, createRequest, type User } from "./requests";
+import { chooseOption, proposeOption, testCtx, wunsch } from "./test-ctx";
 
 const now = new Date(2030, 0, 1);
 let ctx: Ctx;
@@ -21,7 +21,7 @@ beforeEach(async () => {
     .returning();
 });
 
-const anfrage = (k = kunde) => createRequest(ctx, k, { craftsmanId: handwerker.id, description: "Wasserhahn tropft", urgency: "normal" });
+const anfrage = (k = kunde) => createRequest(ctx, k, { craftsmanId: handwerker.id, description: "Wasserhahn tropft", ...wunsch("normal") });
 /** Vorschlag des Handwerkers am 7.1.2030 von h bis h+2 Uhr. */
 const vorschlag = (requestId: number, h: number) =>
   proposeOption(ctx, handwerker, { requestId, kind: "termin", start: new Date(2030, 0, 7, h), end: new Date(2030, 0, 7, h + 2) }, now);
@@ -35,7 +35,7 @@ describe("Doppelbuchung", () => {
     const [o1, o2] = [await vorschlag(r1.id, 8), await vorschlag(r2.id, 9)]; // 8–10 und 9–11 überschneiden sich
     const results = await Promise.allSettled([chooseOption(ctx, kunde, o1.id), chooseOption(ctx, andererKunde, o2.id)]);
     expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
-    expect(results.find((r) => r.status === "rejected")).toMatchObject({ reason: { message: "Der Zeitraum überschneidet sich mit einem anderen Termin" } });
+    expect(results.find((r) => r.status === "rejected")).toMatchObject({ reason: { message: "Dieser Zeitraum ist nicht frei" } });
     expect(await bestaetigte()).toHaveLength(1);
   });
 

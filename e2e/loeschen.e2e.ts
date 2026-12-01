@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { registerAndLogin } from "./helpers";
+import { anfragen, eigeneZeit, registerAndLogin } from "./helpers";
 
 // Nur frische Nutzer (registerAndLogin), Termine im November 2030.
 const browserErrors: string[] = [];
@@ -9,23 +9,14 @@ test.afterEach(() => expect(browserErrors).toEqual([]));
 const unique = () => `${Date.now()}${Math.floor(Math.random() * 1e6)}`;
 
 /** Kunde stellt eine normale Anfrage an den Handwerker mit dem (eindeutigen) Gewerk. */
-async function anfrage(kunde: Page, trade: string, text: string) {
-  await kunde.goto(`/?gewerk=${trade}`);
-  await kunde.getByLabel(/Loesch Maler/).check();
-  await kunde.fill("textarea", text);
-  await kunde.selectOption("[name=urgency]", "normal");
-  await kunde.getByRole("button", { name: "Anfrage senden" }).click();
-  await expect(kunde.locator("article", { hasText: text })).toContainText("wartet auf Vorschlag");
-}
+const anfrage = (kunde: Page, trade: string, text: string) => anfragen(kunde, { trade, name: "Loesch Maler", text });
 
 /** Handwerker schlägt einen Termin vor, Kunde nimmt an → bestätigt. */
 async function bestaetigen(hw: Page, kunde: Page, text: string, day: string) {
   await hw.goto("/");
   const a = hw.locator("article", { hasText: text });
-  await a.locator("[name=start]").fill(`2030-11-${day}T08:00`);
-  await a.locator("[name=end]").fill(`2030-11-${day}T10:00`);
-  await a.getByRole("button", { name: "Vorschlagen" }).click();
-  await expect(hw.locator("article", { hasText: text })).toContainText("Vorschläge offen");
+  await eigeneZeit(a, `2030-11-${day}T08:00`, `2030-11-${day}T10:00`);
+  await expect(a).toContainText("Termin: Kunde ist dran");
   await kunde.goto("/");
   await kunde.locator("article", { hasText: text }).getByRole("button", { name: "Annehmen" }).click();
   await expect(kunde.locator("article", { hasText: text })).toContainText("· bestätigt ·");
@@ -89,7 +80,7 @@ test("Handwerker löscht sein Konto: Kunde sieht Storno, Mail, Handwerker nicht 
   await expect(a).toContainText("Gelöschtes Konto · storniert ·");
   await expect(a.getByRole("button", { name: "Stornieren" })).toHaveCount(0);
 
-  await kunde.goto(`/?gewerk=${trade}`);
+  await kunde.goto(`/suche?gewerk=${trade}&ort=`);
   await expect(kunde.getByText("Kein passender Handwerker gefunden.")).toBeVisible();
 
   await kunde.goto("/postfach");

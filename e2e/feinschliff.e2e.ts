@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { registerAndLogin } from "./helpers";
+import { anfragen, eigeneZeit, folgen, registerAndLogin } from "./helpers";
 
 // Nur frische Nutzer (registerAndLogin) – Seed-Nutzer bleiben unverändert. Termine im August 2030.
 const browserErrors: string[] = [];
@@ -8,7 +8,7 @@ test.afterEach(() => expect(browserErrors).toEqual([]));
 
 test("Fußzeile führt zur Datenschutzseite, die Bewertung, Sperre und Einspruch erklärt", async ({ browser }) => {
   const kunde = await registerAndLogin(browser, { name: "Datenschutz Kunde", role: "kunde" }, browserErrors);
-  await kunde.locator("footer").getByRole("link", { name: "Datenschutz" }).click();
+  await folgen(kunde.locator("footer").getByRole("link", { name: "Datenschutz" }));
   await expect(kunde).toHaveURL(/\/datenschutz$/);
   await expect(kunde.getByRole("heading", { name: "🔒 Datenschutz" })).toBeVisible();
   await expect(kunde.getByText("Entwurf:", { exact: true })).toBeVisible();
@@ -38,21 +38,14 @@ test("Doppelbuchung: zwei Kunden, gleicher Zeitraum – nur die erste Annahme gi
   const article = (page: Page, i: number) => page.locator("article", { hasText: beschreibung(i) });
 
   for (const [i, k] of kunden.entries()) {
-    await k.goto(`/?gewerk=${trade}`);
-    await k.getByLabel(hwName).check();
-    await k.fill("textarea[name=description]", beschreibung(i));
-    await k.selectOption("[name=urgency]", "normal");
-    await k.getByRole("button", { name: "Anfrage senden" }).click();
-    await expect(article(k, i)).toContainText("wartet auf Vorschlag");
+    await anfragen(k, { trade, name: hwName, text: beschreibung(i) });
   }
 
   // Beide Vorschläge sind erlaubt, solange noch nichts bestätigt ist
   for (const i of [0, 1]) {
     await hw.goto("/");
-    await article(hw, i).locator("[name=start]").fill("2030-08-05T08:00");
-    await article(hw, i).locator("[name=end]").fill("2030-08-05T10:00");
-    await article(hw, i).getByRole("button", { name: "Vorschlagen" }).click();
-    await expect(article(hw, i).locator("li")).toContainText("08:00");
+    await eigeneZeit(article(hw, i), "2030-08-05T08:00", "2030-08-05T10:00");
+    await expect(article(hw, i).locator(".termine li")).toContainText("05.08., 08:00");
   }
 
   await kunden[0].goto("/");
@@ -61,7 +54,7 @@ test("Doppelbuchung: zwei Kunden, gleicher Zeitraum – nur die erste Annahme gi
 
   await kunden[1].goto("/");
   await article(kunden[1], 1).getByRole("button", { name: "Annehmen" }).click();
-  await expect(kunden[1].getByText("❌ Der Zeitraum überschneidet sich mit einem anderen Termin")).toBeVisible();
+  await expect(kunden[1].getByText("❌ Dieser Zeitraum ist nicht frei")).toBeVisible();
   await expect(article(kunden[1], 1)).toContainText("Vorschläge offen");
 
   // Im Kalender des Handwerkers steht genau ein App-Termin

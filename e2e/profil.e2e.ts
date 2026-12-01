@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { registerAndLogin } from "./helpers";
+import { folgen, registerAndLogin } from "./helpers";
 
 // Nur frische Nutzer (registerAndLogin) – Seed-Nutzer bleiben unverändert. Keine Termine nötig.
 const browserErrors: string[] = [];
@@ -11,7 +11,7 @@ const save = (page: Page) => page.getByRole("form", { name: "Profil" }).getByRol
 
 test("Handwerker ändert Name, Gewerk, PLZ und Ort", async ({ browser }) => {
   const hw = await registerAndLogin(browser, { name: "Profil Fliesen", role: "handwerker", trade: "Fliesenleger" }, browserErrors);
-  await hw.getByRole("link", { name: "👤 Profil" }).click();
+  await folgen(hw.getByRole("link", { name: "👤 Profil" }));
   await expect(hw.getByRole("heading", { name: "👤 Profil" })).toBeVisible();
   await expect(hw.getByText("E-Mail und Rolle können nicht geändert werden.")).toBeVisible();
   await expect(hw.getByText("Rolle: Handwerker")).toBeVisible();
@@ -37,13 +37,13 @@ test("Handwerker ändert Name, Gewerk, PLZ und Ort", async ({ browser }) => {
   await expect(hw.getByText("❌ PLZ muss aus 5 Ziffern bestehen")).toBeVisible();
   await expect(field(hw, "plz")).toHaveValue("85221");
 
-  await hw.getByRole("link", { name: "‹ Zur Startseite" }).click();
+  await folgen(hw.getByRole("link", { name: "‹ Zur Startseite" }));
   await expect(hw.getByText("Angemeldet als Profil Fliesen & Bad")).toBeVisible();
 });
 
 test("Kunde: kein Gewerk, PLZ und Ort optional", async ({ browser }) => {
   const kunde = await registerAndLogin(browser, { name: "Profil Kundin", role: "kunde" }, browserErrors);
-  await kunde.getByRole("link", { name: "👤 Profil" }).click();
+  await folgen(kunde.getByRole("link", { name: "👤 Profil" }));
   await expect(kunde.getByText("Rolle: Kunde")).toBeVisible();
   await expect(field(kunde, "trade")).toHaveCount(0);
 

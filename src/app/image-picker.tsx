@@ -1,21 +1,18 @@
 "use client";
+import { useEffect, useRef } from "react";
 
 /** Fotoauswahl (Kamera oder Galerie). Verkleinert Bilder vor dem Upload auf max. 1600 px – spart mobile Daten. */
 export function ImagePicker() {
-  return (
-    <input
-      type="file"
-      name="images"
-      accept="image/*"
-      multiple
-      onChange={async (e) => {
-        const input = e.currentTarget;
-        const dt = new DataTransfer();
-        for (const f of Array.from(input.files ?? []).slice(0, 5)) dt.items.add(await shrink(f));
-        input.files = dt.files;
-      }}
-    />
-  );
+  const ref = useRef<HTMLInputElement>(null);
+  // Schon ausgewählt, bevor React geladen war (langsames Netz)? Dann gab es kein onChange – hier nachholen.
+  useEffect(() => void (ref.current?.files?.length && shrinkAll(ref.current)), []);
+  return <input ref={ref} type="file" name="images" accept="image/*" multiple onChange={(e) => shrinkAll(e.currentTarget)} />;
+}
+
+async function shrinkAll(input: HTMLInputElement) {
+  const dt = new DataTransfer();
+  for (const f of Array.from(input.files ?? []).slice(0, 5)) dt.items.add(await shrink(f));
+  input.files = dt.files;
 }
 
 async function shrink(file: File, max = 1600): Promise<File> {

@@ -2,8 +2,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Ctx } from "./context";
 import { users } from "./db/schema";
 import { DAY } from "./ratelimit";
-import { canCancel, cancelRequest, chooseOption, createRequest, listRequests, proposeOption, rateUrgency, rejectOptions, statusOf, type User } from "./requests";
-import { testCtx } from "./test-ctx";
+import { canCancel, cancelRequest, createRequest, listRequests, rateUrgency, rejectOptions, statusOf, type User } from "./requests";
+import { chooseOption, proposeOption, testCtx, wunsch } from "./test-ctx";
 
 const proposedAt = new Date(2030, 0, 1);
 const start = (day: number, h = 8) => new Date(2030, 0, day, h);
@@ -25,7 +25,7 @@ beforeEach(async () => {
     .returning();
 });
 
-const anfrage = () => createRequest(ctx, kunde, { craftsmanId: handwerker.id, description: "Wasserhahn tropft", urgency: "normal" });
+const anfrage = () => createRequest(ctx, kunde, { craftsmanId: handwerker.id, description: "Wasserhahn tropft", ...wunsch("normal") });
 /** Bestätigte Anfrage mit Termin am 2030-01-<day> um 8 Uhr. */
 const bestaetigt = async (day = 7) => {
   const r = await anfrage();
@@ -64,7 +64,7 @@ describe("Storno durch den Kunden", () => {
     for (const u of [handwerker, andererKunde, andererHandwerker])
       await expect(cancelRequest(ctx, u, r.id, proposedAt)).rejects.toThrow("Nicht erlaubt");
     await expect(cancelRequest(ctx, kunde, 999, proposedAt)).rejects.toThrow("Nicht erlaubt");
-    expect(await status(r.id)).toBe("wartet auf Vorschlag");
+    expect(await status(r.id)).toBe("Vorschläge offen"); // die Wunschzeiten des Kunden
   });
 
   it("doppelt stornieren → Fehler, nur eine Mail", async () => {

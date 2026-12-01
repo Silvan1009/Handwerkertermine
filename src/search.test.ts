@@ -12,10 +12,10 @@ describe("Handwerker suchen nach Gewerk und PLZ/Ort", () => {
   beforeEach(async () => {
     await ctx.db.insert(users).values([
       { name: "Kundin", email: "k@x.de", role: "kunde", plz: "80331", ort: "München" },
-      { name: "Müller", email: "m@x.de", role: "handwerker", trade: "Sanitär & Heizung", plz: "80335", ort: "München", notfall: "eingeschraenkt" },
-      { name: "Schmidt", email: "s@x.de", role: "handwerker", trade: "Elektro", plz: "85221", ort: "Dachau", notfall: "frei" },
-      { name: "Weber", email: "w@x.de", role: "handwerker", trade: "Maler", plz: "10115", ort: "Berlin", notfall: "frei" },
-      { name: "Özdemir", email: "o@x.de", role: "handwerker", trade: "Öl_Heizung", plz: "86150", ort: "Überlingen", notfall: "ausgebucht" },
+      { name: "Müller", email: "m@x.de", role: "handwerker", trade: "Sanitär & Heizung", plz: "80335", ort: "München", notfall: true },
+      { name: "Schmidt", email: "s@x.de", role: "handwerker", trade: "Elektro", plz: "85221", ort: "Dachau", notfall: true },
+      { name: "Weber", email: "w@x.de", role: "handwerker", trade: "Maler", plz: "10115", ort: "Berlin", notfall: true },
+      { name: "Özdemir", email: "o@x.de", role: "handwerker", trade: "Öl_Heizung", plz: "86150", ort: "Überlingen" },
       { name: "Ohne", email: "x@x.de", role: "handwerker", trade: "Elektro" }, // ohne PLZ/Ort
     ]);
   });
@@ -38,12 +38,12 @@ describe("Handwerker suchen nach Gewerk und PLZ/Ort", () => {
     expect(await names({ place: "achau" })).toEqual(["Schmidt"]);
   });
 
-  it("leere Felder = kein Filter, Kombination mit Dringlichkeit (frei zuerst)", async () => {
+  it("leere Felder = kein Filter, Kombination mit „nimmt Notfälle an“", async () => {
     expect(await names({ trade: "  ", place: "" })).toEqual(["Müller", "Ohne", "Schmidt", "Weber", "Özdemir"]);
-    expect(await names({ urgency: "notfall" })).toEqual(["Schmidt", "Weber", "Müller"]);
-    expect(await names({ urgency: "notfall", place: "8" })).toEqual(["Schmidt", "Müller"]);
-    expect(await names({ urgency: "notfall", trade: "heiz" })).toEqual(["Müller"]); // Özdemir ist ausgebucht
-    expect(await names({ urgency: "notfall", trade: "elektro", place: "berlin" })).toEqual([]);
+    expect(await names({ notfall: true })).toEqual(["Müller", "Schmidt", "Weber"]);
+    expect(await names({ notfall: true, place: "8" })).toEqual(["Müller", "Schmidt"]);
+    expect(await names({ notfall: true, trade: "heiz" })).toEqual(["Müller"]); // Özdemir nimmt keine Notfälle an
+    expect(await names({ notfall: true, trade: "elektro", place: "berlin" })).toEqual([]);
   });
 });
 

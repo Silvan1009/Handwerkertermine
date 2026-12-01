@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { registerAndLogin } from "./helpers";
+import { anfragen, eigeneZeit, registerAndLogin } from "./helpers";
 
 const errors: string[] = [];
 test.beforeEach(() => void (errors.length = 0));
@@ -16,21 +16,14 @@ test("Einspruch → beide Seiten sehen „Einspruch offen“ und „⏳ Frist bi
   const until = new Date(Date.now() + 7 * 24 * 3600_000).toLocaleString("de-DE", { timeZone: "Europe/Berlin", day: "2-digit", month: "2-digit" });
 
   // Kundin stellt eine normale Anfrage (braucht keine bestätigte Handynummer)
-  await kunde.goto(`/?gewerk=${trade}`);
-  await kunde.getByLabel(/Frist HW/).check();
-  await kunde.fill("textarea", text);
-  await kunde.selectOption("[name=urgency]", "normal");
-  await kunde.getByRole("button", { name: "Anfrage senden" }).click();
-  const k = kunde.locator("article", { hasText: text });
-  await expect(k).toContainText("wartet auf Vorschlag");
+  const k = await anfragen(kunde, { trade, name: "Frist HW", text });
 
   // Handwerker schlägt einen Termin im September 2030 vor und bewertet: 👎
   await hw.goto("/");
   const h = hw.locator("article", { hasText: text });
-  await h.locator("[name=start]").fill("2030-09-16T09:00");
-  await h.locator("[name=end]").fill("2030-09-16T10:00");
-  await h.getByRole("button", { name: "Vorschlagen" }).click();
-  await expect(h.locator("li")).toHaveCount(1);
+  await eigeneZeit(h, "2030-09-16T09:00", "2030-09-16T10:00");
+  await expect(h.locator(".termine li")).toHaveCount(1);
+  await h.locator("summary", { hasText: "Dringlichkeit bewerten" }).click(); // nicht dringend: eingeklappt
   await h.getByRole("button", { name: "👎 übertrieben" }).click();
   await expect(h).toContainText("Einschätzung bewertet: 👎 übertrieben");
   await expect(h).not.toContainText("Frist bis");

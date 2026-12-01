@@ -74,7 +74,9 @@ input, select, textarea {
 }
 textarea { width: 100%; min-height: 7rem; resize: vertical; }
 input::placeholder, textarea::placeholder { color: #566274; opacity: 1; }
-input[type="radio"] { width: 1.5rem; height: 1.5rem; min-height: 0; margin: 0; accent-color: var(--blau); }
+input[type="radio"], input[type="checkbox"] { flex: none; width: 1.5rem; height: 1.5rem; min-height: 0; margin: 0; accent-color: var(--blau); }
+fieldset { min-width: 0; margin: 1rem 0; padding: 0; border: 0; }
+legend { padding: 0; font-weight: 600; }
 input[type="file"] { width: 100%; padding: 0; border: 0; background: none; }
 button, input[type="file"]::file-selector-button {
   max-width: 100%;
@@ -89,10 +91,12 @@ button, input[type="file"]::file-selector-button {
   cursor: pointer;
 }
 input[type="file"]::file-selector-button { margin-right: 0.75rem; }
+.knopf { display: inline-flex; align-items: center; justify-content: center; min-height: 3rem; padding: 0.5rem 1.25rem; border: 1px solid var(--blau); border-radius: var(--radius); font-weight: 600; text-decoration: none; }
 button:hover, input[type="file"]::file-selector-button:hover { background: var(--blau-hell); }
 button:active { background: var(--grau-hell); }
-button.primary { background: var(--blau); color: #fff; }
-button.primary:hover { background: var(--blau-dunkel); }
+button:disabled { background: var(--grau-hell); border-color: var(--linie); color: var(--leise); cursor: default; }
+button.primary, .knopf.primary { background: var(--blau); color: #fff; }
+button.primary:hover, .knopf.primary:hover { background: var(--blau-dunkel); color: #fff; }
 button.primary:active { background: var(--text); }
 button.danger { border-color: var(--rot); color: var(--rot); }
 button.danger:hover { background: var(--rot-hell); }
@@ -107,13 +111,54 @@ button.danger:hover { background: var(--rot-hell); }
 /* „Gewerk“ nur bei der Registrierung als Handwerker */
 .register:not(:has(option[value="handwerker"]:checked)) .nur-handwerker { display: none; }
 
+/* ---------- Zeiten antippen ---------- */
+.kachel { display: flex; align-items: center; gap: 0.5rem; min-height: 3rem; padding: 0.5rem 0.75rem; background: var(--karte); border: 1px solid var(--feld); border-radius: var(--radius); cursor: pointer; }
+.kachel:hover { border-color: var(--blau); }
+.kachel:has(:checked) { background: var(--blau-hell); border-color: var(--blau); box-shadow: inset 0 0 0 1px var(--blau); }
+.kachel:has(:disabled) { background: var(--grau-hell); border-color: var(--linie); color: var(--leise); cursor: default; }
+.tag { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; align-items: center; margin: 0.75rem 0; }
+.tag > span { grid-column: 1 / -1; }
+.dauer { display: grid; grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); gap: 0.5rem; }
+.dauer legend { margin-bottom: 0.5rem; }
+.uhrzeiten { display: grid; grid-template-columns: repeat(auto-fill, minmax(5.5rem, 1fr)); gap: 0.5rem; }
+.uhrzeiten > button { padding-inline: 0.5rem; }
+.uhrzeiten:has(.kachel) { grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); margin: 0.75rem 0; }
+.uhrzeiten > p { grid-column: 1 / -1; }
+.wunsch { margin-top: 1rem; }
+/* Nur die Uhrzeiten zur gewählten Dauer */
+.zeitwahl:has(.dauer [value="60"]:checked) .je-dauer:not([data-minuten="60"]),
+.zeitwahl:has(.dauer [value="120"]:checked) .je-dauer:not([data-minuten="120"]),
+.zeitwahl:has(.dauer [value="240"]:checked) .je-dauer:not([data-minuten="240"]) { display: none; }
+
+/* Neue Anfrage: Die späteste Zeit (Kachel oder eigener Tag) bestimmt die Dringlichkeit – gleiche Regel wie urgencyOf.
+   Vorrang: Notfall → später → normal → kurzfristig → noch nichts. Je Zustand ist genau eine Zeile sichtbar. */
+.neue-anfrage:has([name="notfall"]:checked) .wunschzeiten,
+.eigene-zeit:not(:has([data-dringlichkeit] :checked)) .eigene-uhrzeit,
+.neue-anfrage [data-wenn] { display: none; }
+.neue-anfrage:has([name="notfall"]:checked) [data-wenn="notfall"],
+.neue-anfrage:not(:has([name="notfall"]:checked)):has([data-dringlichkeit="spaet"] :checked) [data-wenn="spaet"],
+.neue-anfrage:not(:has([name="notfall"]:checked, [data-dringlichkeit="spaet"] :checked)):has([data-dringlichkeit="normal"] :checked) [data-wenn="normal"],
+.neue-anfrage:not(:has([name="notfall"]:checked, [data-dringlichkeit="spaet"] :checked, [data-dringlichkeit="normal"] :checked)):has([data-dringlichkeit="kurzfristig"] :checked) [data-wenn="kurzfristig"],
+.neue-anfrage:not(:has([name="notfall"]:checked, [data-dringlichkeit] :checked)) [data-wenn="nichts"] { display: block; }
+/* Absenden erst, wenn es auch klappt: mit Zeit – und bei dringenden Anfragen ohne Sperre und mit Handynummer */
+.neue-anfrage:not(:has([name="notfall"]:checked, [data-dringlichkeit] :checked)) > button.primary,
+.neue-anfrage[data-gesperrt]:has([name="notfall"]:checked) > button.primary,
+.neue-anfrage[data-gesperrt]:not(:has([data-dringlichkeit="spaet"] :checked, [data-dringlichkeit="normal"] :checked)) > button.primary { display: none; }
+.dringlichkeit { margin: 1rem 0; padding: 0.25rem 1rem; border: 1px solid var(--blau); border-radius: var(--radius); background: var(--blau-hell); }
+
 /* ---------- Bausteine ---------- */
 .card { margin: 1rem 0; padding: 1rem; background: var(--karte); border: 1px solid var(--linie); border-radius: var(--radius); }
 /* Server-Action-Formulare beginnen mit einem unsichtbaren Feld von Next */
-.card > :first-child, .card > input[type="hidden"]:first-child + * { margin-top: 0; }
+.card > :first-child, .card > input[type="hidden"]:first-child + *, .neue-anfrage > input[name="craftsmanId"] + * { margin-top: 0; }
 .card > :last-child { margin-bottom: 0; }
 .split { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 1.5rem; align-items: start; }
 .split > * { min-width: 0; }
+.schmal { max-width: 32rem; }
+.treffer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.treffer > div { flex: 1 1 16rem; min-width: 0; }
+.treffer h3, .treffer p { margin: 0 0 0.25rem; }
+details.card > summary { margin: -0.75rem 0; }
+details.card[open] > summary { margin-bottom: 0; }
 .split > div > :first-child:not(.card) { margin-top: 0; }
 .flash { padding: 0.75rem 1rem; border: 1px solid var(--blau); border-radius: var(--radius); background: var(--blau-hell); font-weight: 600; }
 .flash.error { border-color: var(--rot); background: var(--rot-hell); color: var(--rot); }
@@ -136,18 +181,17 @@ button.danger:hover { background: var(--rot-hell); }
 .fotos img { display: block; width: 96px; height: 96px; object-fit: cover; border: 1px solid var(--linie); border-radius: var(--radius); }
 .termine { margin: 0; padding: 0; list-style: none; }
 .termine li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.5rem 0; border-bottom: 1px solid var(--linie); }
-.termine li.abgelehnt { color: var(--leise); text-decoration: line-through; }
+.frueher { color: var(--leise); }
+.termine li:last-child:not(.gewaehlt) { border-bottom: 0; }
 .termine li.gewaehlt { margin-bottom: 0.5rem; padding: 0.75rem 1rem; background: var(--gruen-hell); border: 1px solid var(--gruen); border-radius: var(--radius); color: var(--gruen); font-size: 1.1875rem; font-weight: 700; }
 .termine li.gewaehlt small { color: var(--gruen); font-weight: 400; }
 .einspruch { margin-top: 1rem; padding-top: 0.5rem; border-top: 2px solid var(--linie); }
+.bilanz summary { color: var(--leise); font-size: 0.875rem; font-weight: 400; }
+.erledigt { background: none; }
+.erledigt summary { color: var(--text); font-weight: 400; }
+.andere { margin-top: 1rem; border-top: 1px solid var(--linie); }
+.andere form { margin: 0.75rem 0; }
 summary { min-height: 3rem; padding: 0.75rem 0; color: var(--blau); font-weight: 600; cursor: pointer; }
-
-/* ---------- Handwerkersuche ---------- */
-.scroll { overflow-x: auto; }
-.handwerker { width: 100%; border-collapse: collapse; font-size: 0.9375rem; }
-.handwerker th, .handwerker td { padding: 0.5rem; border-bottom: 1px solid var(--linie); text-align: left; vertical-align: middle; overflow-wrap: break-word; }
-.handwerker label { display: block; min-height: 3rem; cursor: pointer; }
-.handwerker tbody tr:has(input:checked) { background: var(--blau-hell); }
 
 /* ---------- Kalender ---------- */
 .monatswahl { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
@@ -168,21 +212,17 @@ summary { min-height: 3rem; padding: 0.75rem 0; color: var(--blau); font-weight:
 .mail p { white-space: pre-wrap; }
 .prosa { max-width: 70ch; }
 
-/* ---------- Handy: große Knöpfe über die volle Breite, Tabellenzeilen als Blöcke ---------- */
+/* ---------- Handy: große Knöpfe über die volle Breite ---------- */
 @media (max-width: 47.99rem) {
   form button:not(.kompakt) { width: 100%; }
-  .knoepfe > button, .termine li > form { flex: 1 1 100%; }
-  .handwerker, .handwerker tbody, .handwerker td { display: block; }
-  .handwerker thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .handwerker tbody tr { display: grid; grid-template-columns: 2.25rem minmax(0, 1fr); padding: 0.5rem 0; border-bottom: 1px solid var(--linie); }
-  .handwerker td { grid-column: 2; padding: 0.125rem 0.25rem; border: 0; }
-  .handwerker td:first-child { grid-column: 1; grid-row: 1; padding-top: 0.25rem; }
-  .handwerker td[data-label]::before { content: attr(data-label) ": "; color: var(--leise); }
+  .knoepfe > button, .termine li > form, .treffer > .knopf { flex: 1 1 100%; }
 }
 
 /* ---------- Computer ---------- */
 @media (min-width: 48rem) {
   .split { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tag { grid-template-columns: 6.5rem repeat(2, minmax(0, 1fr)); }
+  .tag > span { grid-column: auto; }
   .nav { grid-auto-columns: max-content; margin: 0; }
   .nav a { flex-direction: row; gap: 0.4rem; min-height: 3rem; padding: 0.25rem 1rem; font-size: 1rem; }
 }

@@ -7,10 +7,11 @@ import type { User } from "./requests";
 
 // "" bzw. fehlendes Feld = keine Angabe. Unbekannte Felder (z. B. email, role) verwirft Zod – sie sind nicht änderbar.
 const Optional = z.string().trim().max(100).optional().transform((v) => v || null);
+export const Plz = z.string().trim().regex(/^(\d{5})?$/, "PLZ muss aus 5 Ziffern bestehen").optional().transform((v) => v || null);
 const ProfileInput = z.object({
   name: z.string().trim().min(1, "Name fehlt").max(100),
   trade: Optional,
-  plz: z.string().trim().regex(/^(\d{5})?$/, "PLZ muss aus 5 Ziffern bestehen").optional().transform((v) => v || null),
+  plz: Plz,
   ort: Optional,
 });
 

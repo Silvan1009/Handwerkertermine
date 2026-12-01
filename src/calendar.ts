@@ -1,5 +1,5 @@
 // VERTRAG (vom Lead festgelegt): Signaturen und Semantik nicht ohne Absprache ändern.
-import { and, eq, gt, isNull, lt } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
 import type { Ctx } from "./context";
 import { calendarEntries, options, requests, users } from "./db/schema";
@@ -13,6 +13,9 @@ export type Entry = typeof calendarEntries.$inferSelect;
 export type CalendarItem =
   | { kind: "app"; start: Date; end: Date; title: string; requestId: number } // bestätigter, nicht stornierter App-Termin
   | { kind: "extern" | "blocker"; start: Date; end: Date; title: string; entryId: number };
+
+/** Alles, was über „frei“ entscheidet: Einträge (mindestens die ganzen betroffenen Tage) und max. Termine pro Tag. */
+export type Calendar = { items: CalendarItem[]; max: number | null };
 
 function craftsmanOnly(user: User) {
   if (user.role !== "handwerker") throw new UserError("Nicht erlaubt");
@@ -38,6 +41,14 @@ export async function addEntry(ctx: Ctx, user: User, input: unknown): Promise<En
   return row;
 }
 
+/** Zeitraum aus Tag(en) und Uhrzeiten (HH:MM). Ohne Uhrzeiten gelten ganze Tage, ohne `lastDay` nur der eine Tag. */
+export function entrySpan({ day, lastDay, from, to }: { day: string; lastDay?: string; from?: string; to?: string }) {
+  const last = lastDay || day;
+  if (!from && !to) return { start: dayRange(day)[0], end: dayRange(last)[1] };
+  if (!from || !to) throw new UserError("Bitte Uhrzeit von und bis angeben (oder beide leer lassen)");
+  return { start: parseLocal(`${day}T${from}`), end: parseLocal(`${last}T${to}`) };
+}
+
 /** Eigenen Eintrag löschen. */
 export async function deleteEntry(ctx: Ctx, user: User, entryId: number): Promise<void> {
   const deleted = await ctx.db
@@ -61,43 +72,82 @@ export async function setMaxPerDay(ctx: Ctx, user: User, input: unknown): Promis
 
 const short = (s: string, n = 80) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
-/** Alle Kalendereinträge, die [from, to) überschneiden, sortiert nach Start. */
-export async function calendarItems(ctx: Ctx, craftsmanId: number, from: Date, to: Date): Promise<CalendarItem[]> {
+/** Kalendereinträge mehrerer Handwerker, die [from, to) überschneiden, je Handwerker sortiert nach Start. */
+export async function calendarsOf(ctx: Ctx, craftsmanIds: number[], from: Date, to: Date): Promise<Map<number, CalendarItem[]>> {
+  const out = new Map(craftsmanIds.map((id) => [id, [] as CalendarItem[]]));
+  if (!craftsmanIds.length) return out;
   const [app, entries] = await Promise.all([
     ctx.db
-      .select({ requestId: requests.id, start: options.start, end: options.end, name: users.name, description: requests.description })
+      .select({ craftsmanId: requests.craftsmanId, requestId: requests.id, start: options.start, end: options.end, name: users.name, description: requests.description })
       .from(requests)
       .innerJoin(options, eq(options.id, requests.chosenOptionId))
       .innerJoin(users, eq(users.id, requests.customerId))
-      .where(and(eq(requests.craftsmanId, craftsmanId), isNull(requests.cancelledAt), lt(options.start, to), gt(options.end, from))),
+      .where(and(inArray(requests.craftsmanId, craftsmanIds), isNull(requests.cancelledAt), lt(options.start, to), gt(options.end, from))),
     ctx.db
       .select()
       .from(calendarEntries)
-      .where(and(eq(calendarEntries.craftsmanId, craftsmanId), lt(calendarEntries.start, to), gt(calendarEntries.end, from))),
+      .where(and(inArray(calendarEntries.craftsmanId, craftsmanIds), lt(calendarEntries.start, to), gt(calendarEntries.end, from))),
   ]);
-  const items: CalendarItem[] = [
-    ...app.map((a) => ({ kind: "app" as const, start: a.start, end: a.end, requestId: a.requestId, title: short(`${a.name}: ${a.description}`) })),
-    ...entries.map((e) => ({
+  for (const a of app)
+    out.get(a.craftsmanId)!.push({ kind: "app", start: a.start, end: a.end, requestId: a.requestId, title: short(`${a.name}: ${a.description}`) });
+  for (const e of entries)
+    out.get(e.craftsmanId)!.push({
       kind: e.kind, start: e.start, end: e.end, entryId: e.id,
       title: e.title ?? (e.kind === "extern" ? "Externer Termin" : "Blockiert"),
-    })),
-  ];
-  return items.sort((a, b) => a.start.getTime() - b.start.getTime());
+    });
+  for (const items of out.values()) items.sort((a, b) => a.start.getTime() - b.start.getTime());
+  return out;
 }
 
-/** Wirft UserError, wenn [start, end) blockiert ist, sich mit einem App- oder externen Termin überschneidet
- *  oder der Tag (Berliner Zeit, Tag von start) seine Kapazität maxPerDay erreicht hat. */
-export async function assertBookable(ctx: Ctx, craftsmanId: number, start: Date, end: Date): Promise<void> {
-  const day = dayKey(start);
-  const [dayStart, dayEnd] = dayRange(day);
-  const items = await calendarItems(ctx, craftsmanId, dayStart, end > dayEnd ? end : dayEnd);
-  const overlaps = (i: CalendarItem) => i.start < end && i.end > start;
-  if (items.some((i) => i.kind === "blocker" && overlaps(i))) throw new UserError("Der Handwerker hat diesen Zeitraum blockiert");
-  const termine = items.filter((i) => i.kind !== "blocker");
-  if (termine.some(overlaps)) throw new UserError("Der Zeitraum überschneidet sich mit einem anderen Termin");
-  // Kapazität: Termine (App + extern), die an diesem Berliner Kalendertag beginnen
-  const craftsman = await ctx.db.query.users.findFirst({ where: eq(users.id, craftsmanId), columns: { maxPerDay: true } });
-  const max = craftsman?.maxPerDay;
-  if (max != null && termine.filter((i) => dayKey(i.start) === day).length >= max)
-    throw new UserError("An diesem Tag sind keine Termine mehr frei");
+/** Alle Kalendereinträge eines Handwerkers, die [from, to) überschneiden, sortiert nach Start. */
+export const calendarItems = async (ctx: Ctx, craftsmanId: number, from: Date, to: Date): Promise<CalendarItem[]> =>
+  (await calendarsOf(ctx, [craftsmanId], from, to)).get(craftsmanId)!;
+
+// Termine je Tag, einmal pro geladenem Kalender gezählt – bei der Suche nach freien Zeiten läuft conflict sehr oft
+const perDay = new WeakMap<CalendarItem[], Map<string, number>>();
+function countsPerDay(items: CalendarItem[]) {
+  let counts = perDay.get(items);
+  if (!counts) {
+    perDay.set(items, (counts = new Map()));
+    for (const i of items)
+      if (i.kind !== "blocker") {
+        const day = dayKey(i.start);
+        counts.set(day, (counts.get(day) ?? 0) + 1);
+      }
+  }
+  return counts;
+}
+
+/**
+ * DIE Regel für „frei“ – gilt für angebotene Zeiten (slots.ts) genauso wie beim Buchen (assertBookable).
+ * Liefert den Grund, warum [start, end) nicht geht, sonst null: blockiert, Überschneidung mit einem App- oder externen
+ * Termin oder der Tag (Berliner Zeit, Tag von start) hat seine Kapazität erreicht. Den Grund darf nur der Handwerker
+ * erfahren: vor jeder Ausgabe durch reasonFor schicken.
+ */
+export function conflict({ items, max }: Calendar, start: Date, end: Date): string | null {
+  const hits = items.filter((i) => i.start < end && i.end > start);
+  if (hits.some((i) => i.kind === "blocker")) return "Der Handwerker hat diesen Zeitraum blockiert";
+  if (hits.length) return "Der Zeitraum überschneidet sich mit einem anderen Termin";
+  if (max == null) return null;
+  // Kapazität: Termine (App + extern), die an diesem Tag beginnen
+  return (countsPerDay(items).get(dayKey(start)) ?? 0) >= max ? "An diesem Tag sind keine Termine mehr frei" : null;
+}
+
+/** Was `viewer` erfahren darf: Kunden nur, DASS etwas nicht frei ist – nie, warum. */
+export const reasonFor = (viewer: Pick<User, "role">, reason: string) =>
+  viewer.role === "handwerker" ? reason : "Dieser Zeitraum ist nicht frei";
+
+/** Wirft UserError, wenn [start, end) beim Handwerker nicht frei ist (siehe conflict) – mit dem Grund, den `viewer` sehen darf. */
+export async function assertBookable(ctx: Ctx, craftsmanId: number, start: Date, end: Date, viewer: Pick<User, "role">): Promise<void> {
+  const reason = conflict(await loadCalendar(ctx, craftsmanId, start, end), start, end);
+  if (reason) throw new UserError(reasonFor(viewer, reason));
+}
+
+/** Kalender eines Handwerkers für [start, end) – mit den ganzen Tagen drumherum, damit die Kapazität stimmt. */
+export async function loadCalendar(ctx: Ctx, craftsmanId: number, start: Date, end: Date): Promise<Calendar> {
+  const [items, craftsman] = await Promise.all([
+    calendarItems(ctx, craftsmanId, dayRange(dayKey(start))[0], dayRange(dayKey(end))[1]),
+    ctx.db.query.users.findFirst({ where: eq(users.id, craftsmanId), columns: { maxPerDay: true } }),
+  ]);
+  return { items, max: craftsman?.maxPerDay ?? null };
 }

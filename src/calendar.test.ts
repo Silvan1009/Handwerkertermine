@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
-import { addEntry, assertBookable, calendarItems, deleteEntry, setMaxPerDay } from "./calendar";
+import { addEntry, assertBookable, calendarItems, deleteEntry, entrySpan, setMaxPerDay } from "./calendar";
 import type { Ctx } from "./context";
 import { calendarEntries, requests, users } from "./db/schema";
-import { chooseOption, createRequest, listRequests, proposeOption, type User } from "./requests";
-import { testCtx } from "./test-ctx";
+import { createRequest, getRequest, type User } from "./requests";
+import { chooseOption, proposeOption, testCtx, wunsch } from "./test-ctx";
 import { dayRange, parseLocal as t } from "./time";
 
 const now = new Date(2030, 0, 1);
@@ -27,7 +27,7 @@ beforeEach(async () => {
 // Zeiten als Berliner Ortszeit am 7.1.2030 (bzw. vollständiger datetime-local-String)
 const at = (s: string) => (s.includes("T") ? s : `2030-01-07T${s}`);
 const anfrage = (description = "Wasserhahn tropft", k = kunde) =>
-  createRequest(ctx, k, { craftsmanId: handwerker.id, description, urgency: "normal" });
+  createRequest(ctx, k, { craftsmanId: handwerker.id, description, ...wunsch("normal") });
 const vorschlag = (by: User, requestId: number, von: string, bis: string) =>
   proposeOption(ctx, by, { requestId, kind: "termin", start: at(von), end: at(bis) }, now);
 /** Bestätigter App-Termin beim Handwerker. */
@@ -38,9 +38,10 @@ const termin = async (von: string, bis: string, description?: string) => {
 };
 const eintrag = (kind: "extern" | "blocker", von: string, bis: string, title?: string) =>
   addEntry(ctx, handwerker, { kind, start: at(von), end: at(bis), title });
-const bookable = (von: string, bis: string) => assertBookable(ctx, handwerker.id, t(at(von)), t(at(bis)));
+const bookable = (von: string, bis: string) => assertBookable(ctx, handwerker.id, t(at(von)), t(at(bis)), handwerker);
 const BLOCKIERT = "Der Handwerker hat diesen Zeitraum blockiert";
 const BELEGT = "Der Zeitraum überschneidet sich mit einem anderen Termin";
+const NICHT_FREI = "Dieser Zeitraum ist nicht frei"; // mehr erfahren Kunden nie
 const VOLL = "An diesem Tag sind keine Termine mehr frei";
 
 describe("Berechtigungen", () => {
@@ -84,15 +85,30 @@ describe("Validierung", () => {
   });
 });
 
+describe("entrySpan", () => {
+  it("ohne Uhrzeit ganze Tage, auch über mehrere (Urlaub) und über die Sommerzeit hinweg", () => {
+    expect(entrySpan({ day: "2030-01-07" })).toEqual({ start: t("2030-01-07T00:00"), end: t("2030-01-08T00:00") });
+    expect(entrySpan({ day: "2030-03-30", lastDay: "2030-04-01", from: "", to: "" })).toEqual({ start: t("2030-03-30T00:00"), end: t("2030-04-02T00:00") });
+  });
+  it("mit Uhrzeiten; eine allein reicht nicht, und das Ende muss nach dem Beginn liegen", async () => {
+    expect(entrySpan({ day: "2030-01-07", from: "08:00", to: "10:00" })).toEqual({ start: t(at("08:00")), end: t(at("10:00")) });
+    expect(entrySpan({ day: "2030-01-07", lastDay: "2030-01-09", from: "08:00", to: "10:00" }).end).toEqual(t("2030-01-09T10:00"));
+    expect(() => entrySpan({ day: "2030-01-07", from: "08:00" })).toThrow("von und bis");
+    expect(() => entrySpan({ day: "2030-01-07", to: "08:00" })).toThrow("von und bis");
+    const rueckwaerts = entrySpan({ day: "2030-01-07", lastDay: "2030-01-05" });
+    await expect(addEntry(ctx, handwerker, { kind: "blocker", ...rueckwaerts })).rejects.toThrow("Ende muss nach Beginn");
+  });
+});
+
 describe("Blocker", () => {
   it("ganzer Tag blockiert Vorschlag des Handwerkers und Gegenvorschlag des Kunden", async () => {
     const [start, end] = dayRange("2030-01-07");
     await addEntry(ctx, handwerker, { kind: "blocker", start, end });
     const r = await anfrage();
     await expect(vorschlag(handwerker, r.id, "08:00", "10:00")).rejects.toThrow(BLOCKIERT);
-    await expect(vorschlag(kunde, r.id, "23:00", "2030-01-08T01:00")).rejects.toThrow(BLOCKIERT);
+    await expect(vorschlag(kunde, r.id, "23:00", "2030-01-08T01:00")).rejects.toThrow(NICHT_FREI);
     await expect(vorschlag(kunde, r.id, "2030-01-08T00:00", "2030-01-08T02:00")).resolves.toBeDefined(); // Folgetag frei
-    expect((await listRequests(ctx, kunde))[0].options).toHaveLength(1);
+    expect((await getRequest(ctx, kunde, r.id)).options).toHaveLength(2); // Wunschzeit + der eine gültige Gegenvorschlag
   });
 
   it("Tagesabschnitt (08–12) – angrenzende Zeiträume bleiben frei", async () => {
@@ -111,11 +127,12 @@ describe("Blocker", () => {
   it("später eingetragener Blocker verhindert die Annahme – auch eines Gegenvorschlags", async () => {
     const r = await anfrage();
     const a = await vorschlag(handwerker, r.id, "08:00", "10:00");
-    const gegen = await vorschlag(kunde, r.id, "14:00", "16:00");
+    const r2 = await anfrage("Heizung");
+    const gegen = await vorschlag(kunde, r2.id, "14:00", "16:00");
     await eintrag("blocker", "09:00", "15:00");
-    await expect(chooseOption(ctx, kunde, a.id)).rejects.toThrow(BLOCKIERT);
+    await expect(chooseOption(ctx, kunde, a.id)).rejects.toThrow(NICHT_FREI);
     await expect(chooseOption(ctx, handwerker, gegen.id)).rejects.toThrow(BLOCKIERT);
-    expect((await listRequests(ctx, kunde))[0].chosenOptionId).toBeNull();
+    for (const { id } of [r, r2]) expect((await getRequest(ctx, kunde, id)).chosenOptionId).toBeNull();
   });
 });
 
@@ -124,7 +141,7 @@ describe("Überschneidungen", () => {
     await termin("08:00", "10:00");
     const r = await anfrage("Heizung");
     await expect(vorschlag(handwerker, r.id, "09:00", "11:00")).rejects.toThrow(BELEGT);
-    await expect(vorschlag(kunde, r.id, "07:00", "08:30")).rejects.toThrow(BELEGT);
+    await expect(vorschlag(kunde, r.id, "07:00", "08:30")).rejects.toThrow(NICHT_FREI);
     await expect(vorschlag(handwerker, r.id, "10:00", "12:00")).resolves.toBeDefined();
   });
 
@@ -134,7 +151,7 @@ describe("Überschneidungen", () => {
     const a = await vorschlag(handwerker, r1.id, "08:00", "10:00");
     const b = await vorschlag(handwerker, r2.id, "09:00", "11:00");
     await chooseOption(ctx, kunde, a.id);
-    await expect(chooseOption(ctx, kunde, b.id)).rejects.toThrow(BELEGT);
+    await expect(chooseOption(ctx, kunde, b.id)).rejects.toThrow(NICHT_FREI);
   });
 
   it("mit externem Termin – Blocker hat Vorrang in der Meldung", async () => {
@@ -169,7 +186,7 @@ describe("Tageskapazität", () => {
     const a = await vorschlag(handwerker, r1.id, "08:00", "09:00");
     const b = await vorschlag(handwerker, r2.id, "14:00", "15:00");
     await chooseOption(ctx, kunde, a.id);
-    await expect(chooseOption(ctx, kunde, b.id)).rejects.toThrow(VOLL);
+    await expect(chooseOption(ctx, kunde, b.id)).rejects.toThrow(NICHT_FREI);
   });
 
   it("richtet sich nach dem Berliner Kalendertag, nicht nach UTC", async () => {
@@ -231,8 +248,11 @@ describe("Meldungen ohne private Details", () => {
     await eintrag("extern", "10:00", "11:00", "Arzttermin Dr. Geheim");
     const r = await anfrage();
     const fehler = async (von: string, bis: string) => (await vorschlag(kunde, r.id, von, bis).catch((e: Error) => e)) as Error;
-    expect((await fehler("08:30", "09:30")).message).toBe(BLOCKIERT);
-    expect((await fehler("10:30", "11:30")).message).toBe(BELEGT);
+    expect((await fehler("08:30", "09:30")).message).toBe(NICHT_FREI);
+    expect((await fehler("10:30", "11:30")).message).toBe(NICHT_FREI);
+    await setMaxPerDay(ctx, handwerker, { maxPerDay: 1 });
+    expect((await fehler("15:00", "16:00")).message).toBe(NICHT_FREI); // auch ein volles Tageslimit verrät nichts
+    await expect(vorschlag(handwerker, r.id, "08:30", "09:30")).rejects.toThrow(BLOCKIERT); // der Handwerker braucht den Grund
   });
 });
 
@@ -240,5 +260,5 @@ describe("Meldungen ohne private Details", () => {
 it("Termine verschiedener Kunden beim selben Handwerker überschneiden sich nicht", async () => {
   await termin("08:00", "10:00");
   const r = await anfrage("Heizung", andererKunde);
-  await expect(vorschlag(andererKunde, r.id, "09:00", "10:00")).rejects.toThrow(BELEGT);
+  await expect(vorschlag(andererKunde, r.id, "09:00", "10:00")).rejects.toThrow(NICHT_FREI);
 });

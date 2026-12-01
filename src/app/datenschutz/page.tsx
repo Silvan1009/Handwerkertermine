@@ -13,9 +13,12 @@ export default function Datenschutz() {
       <h3>Welche Daten wir speichern</h3>
       <ul>
         <li><b>Konto:</b> Name, E-Mail-Adresse, Rolle (Kunde oder Handwerker), optional PLZ und Ort; bei Handwerkern zusätzlich Gewerk,
-          Verfügbarkeit, Preisregeln und die maximale Zahl an Terminen pro Tag.</li>
-        <li><b>Anfragen:</b> Beschreibung, deine Dringlichkeitsangabe, Terminvorschläge, der bestätigte Termin, Stornierungen und die
+          Preisregeln, ob sie Notfälle annehmen, und die maximale Zahl an Terminen pro Tag. Bei der Registrierung steckt deine
+          E-Mail-Adresse nur im Link, den wir dir schicken – das Konto entsteht erst, wenn du das Formular absendest.</li>
+        <li><b>Anfragen:</b> Beschreibung, deine Wunschzeiten und die daraus abgeleitete Dringlichkeit, Terminvorschläge, der bestätigte Termin, Stornierungen und die
           bei der Buchung geltenden Rabatte und Aufschläge.</li>
+        <li><b>Nicht abgesendete Anfragen:</b> Lässt sich eine Anfrage nicht absenden, bleiben Text und Zeiten höchstens 10 Minuten im
+          Arbeitsspeicher, damit du sie nicht neu eingeben musst. Fotos gehören nicht dazu.</li>
         <li><b>Fotos</b>, die du einer Anfrage anhängst (höchstens 5, im Browser vorher verkleinert).</li>
         <li><b>Kalender</b> der Handwerker: externe Termine und Blocker mit optionalem Titel.</li>
         <li><b>Handynummer</b> (freiwillig, nötig für Notfall- und kurzfristige Anfragen): Wir speichern sie <b>nicht im
@@ -27,14 +30,22 @@ export default function Datenschutz() {
       <h3>Wer was sieht</h3>
       <ul>
         <li>Eine Anfrage samt Fotos sehen nur der Kunde und der angefragte Handwerker – sonst niemand.</li>
-        <li>Kunden sehen bei der Suche Name, Gewerk, PLZ/Ort und Verfügbarkeit der Handwerker.</li>
+        <li>Kunden sehen bei der Suche Name, Gewerk und PLZ/Ort der Handwerker, ob sie Notfälle annehmen und ab wann sie frei sind.
+          Bei einer Anfrage sehen sie für die nächsten 3 Wochen je Vormittag und Nachmittag, ob der Handwerker <b>frei oder
+          belegt</b> ist – nie warum oder mit wem. Beides berechnet die App aus dem Kalender. Schlägt ein Kunde eine eigene Zeit
+          vor oder nimmt er einen Vorschlag an, erfährt er höchstens, dass dieser Zeitraum nicht frei ist.</li>
+        <li><b>Deine Wunschzeiten sind verbindlich:</b> Der Handwerker kann innerhalb einer offenen Wunschzeit (beim Notfall: in den
+          nächsten 24 Stunden) direkt einen Termin fest zusagen. Bis dahin kannst du die Anfrage jederzeit stornieren, danach bis
+          24 Stunden vor dem Termin.</li>
         <li>Handwerker sehen bei jeder Anfrage die bisherige <b>Bewertungsbilanz</b> des anfragenden Kunden (wie gut seine
           Dringlichkeitsangaben bisher gepasst haben).</li>
-        <li>Externe Termine und Blocker im Kalender sieht nur der Handwerker selbst.</li>
+        <li>Die Einträge selbst – externe Termine und Blocker mit Titel und Uhrzeit – sieht nur der Handwerker.</li>
       </ul>
 
       <h3>Bewertung der Dringlichkeit und automatische Sperre</h3>
-      <p>Bei jeder Anfrage gibst du an, wie dringend sie ist. Der Handwerker kann diese Angabe einmal bewerten – jederzeit, auch vor
+      <p>Wie dringend eine Anfrage ist, ergibt sich aus deinen Wunschzeiten: Es zählt die späteste (bis 3 Tage kurzfristig, bis 10
+        Tage normal, danach später). Einen Notfall wählst du selbst aus. Vor dem Absenden siehst du, als was die Anfrage
+        rausgeht. Der Handwerker kann diese Dringlichkeit einmal bewerten – jederzeit, auch vor
         der Bestätigung oder nach einer Stornierung:</p>
       <ul>
         <li>{RATING_LABELS.gut}: +1 Punkt</li>
@@ -58,14 +69,18 @@ export default function Datenschutz() {
       <p>Per SMS schicken wir nur den Bestätigungscode für deine Handynummer (10 Minuten gültig; höchstens 3 Codes und 5
         Eingabeversuche pro Stunde). Für den Versand erhält der SMS-Anbieter die Nummer.</p>
       <p>Wir schicken Login-Links und Benachrichtigungen (neue Anfrage, Vorschläge, Bestätigung, Absage, Stornierung, Bewertung,
-        Einspruch, Ablauf der Einspruchsfrist) an deine E-Mail-Adresse. Benachrichtigungen enthalten die Beschreibung der Anfrage. Newsletter oder Werbung
+        Einspruch, Ablauf der Einspruchsfrist) an deine E-Mail-Adresse. Benachrichtigungen enthalten die Beschreibung der Anfrage und bei Terminen die Zeiten. Newsletter oder Werbung
         verschicken wir nicht.</p>
+      <p><b>Antworten direkt aus der Mail:</b> Mails zu Anfragen und Terminen enthalten einen persönlichen Link, mit dem du ohne
+        Anmeldung antworten kannst. Er gilt 7 Tage und nur für diese eine Anfrage: Man sieht sie samt Fotos und kann Termine
+        annehmen, zusagen, vorschlagen oder ablehnen – sonst nichts. Er gilt auch nach dem Abmelden, aber nicht mehr, wenn du dein
+        Konto löschst. <b>Leite solche Mails nicht weiter:</b> Wer den Link hat, kann in deinem Namen antworten.</p>
 
       <h3>Wie lange wir speichern – Konto löschen</h3>
       <p>Deine Daten bleiben gespeichert, bis du dein Konto löschst. Das geht jederzeit unter <a href="/profil">Profil</a>
         (Bestätigung durch Eintippen von LÖSCHEN) und wirkt sofort:</p>
       <ul>
-        <li>Name, E-Mail-Adresse, PLZ und Ort werden gelöscht; bei Handwerkern auch Gewerk, Inserat (Verfügbarkeit, Rabatte und
+        <li>Name, E-Mail-Adresse, PLZ und Ort werden gelöscht; bei Handwerkern auch Gewerk, Inserat (Notfälle, Rabatte und
           Aufschläge, Termine pro Tag) und Kalender; bei Kunden alle Fotos, Anfragetexte und Einspruchsbegründungen.</li>
         <li>Offene und künftige Termine werden storniert, die Gegenseite bekommt eine Mail. Vergangene Termine bleiben beim
           Gegenüber als „Gelöschtes Konto“ sichtbar.</li>

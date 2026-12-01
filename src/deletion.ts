@@ -32,7 +32,7 @@ export async function deleteAccount(ctx: Ctx, user: User, input: unknown, now = 
       .update(users)
       .set({
         name: DELETED_NAME, email: `geloescht-${user.id}@invalid`, trade: null, plz: null, ort: null, pricing: null,
-        maxPerDay: null, notfall: null, kurzfristig: null, normal: null, spaet: null, deletedAt: now,
+        maxPerDay: null, notfall: false, deletedAt: now,
       })
       .where(eq(users.id, user.id)),
     ...(isKunde

@@ -1,9 +1,12 @@
 # Handwerkertermine
 
-Kunde stellt Anfrage (optional mit bis zu 5 Fotos) → Handwerker schlägt feste Termine und/oder Zeitfenster vor → Kunde nimmt an,
-lehnt ab oder macht einen Gegenvorschlag (den dann der Handwerker annimmt). Jeder Schritt benachrichtigt die Gegenseite per Mail.
-Kunden können Anfragen stornieren (bestätigte Termine bis 24 h vorher). Handwerker pflegen einen Kalender mit
-externen Terminen, Blockern (ganzer Tag, Vormittag, Nachmittag, eigene Stunden) und max. Terminen pro Tag.
+**Leitidee: Die App fragt nie, was sie selbst weiß.**
+
+Kunde tippt in der Anfrage an, wann es ihm passt (optional mit bis zu 5 Fotos) → Handwerker tippt auf eine freie Uhrzeit darin →
+**der Termin steht**. Passt nichts, schlägt eine Seite andere Zeiten vor und die andere nimmt an, lehnt ab oder macht einen
+Gegenvorschlag. Jeder Schritt benachrichtigt die Gegenseite per Mail, und antworten kann man direkt aus der Mail – ohne Anmeldung.
+Kunden können Anfragen stornieren (bestätigte Termine bis 24 h vorher). Handwerker pflegen nur ihren Kalender (externe Termine,
+Blocker, max. Termine pro Tag); „frei ab …“ in der Suche und die wählbaren Zeiten ergeben sich daraus.
 
 Next.js (App Router, Server Actions) · Drizzle + SQLite/libSQL · Zod · Nodemailer · Vitest.
 
@@ -15,7 +18,7 @@ npm test         # Unit-Tests (Vitest, < 2 s)
 npm run e2e      # Smoke-Test im echten Browser (Playwright, startet die App selbst)
 ```
 
-**Login in der Entwicklung:** E-Mail eingeben (z. B. `erika@example.com` oder `mueller@example.com` aus dem Seed) –
+**Anmelden in der Entwicklung** (ein Feld, auch zum Registrieren): E-Mail eingeben (z. B. `erika@example.com` oder `mueller@example.com` aus dem Seed) –
 ohne `SMTP_URL` erscheinen alle Mails samt Login-Link im Terminal von `npm run dev`. Konfiguration: siehe `.env.example`.
 
 ## Auf dem Handy testen (GitHub Codespaces)
@@ -40,37 +43,61 @@ Das Postfach zeigt die letzten 50 Mails und leert sich bei jedem Neustart der Ap
 
 | Datei | Zweck |
 |---|---|
-| `src/requests.ts` | Fachlogik: Anfragen, Vorschläge, Annehmen, Ablehnen, Berechtigungen, Benachrichtigungen. |
-| `src/availability.ts` | Inserat-Verfügbarkeit je Dringlichkeit; Suche nach Dringlichkeit, Gewerk, PLZ/Ort; Blättern (`paged`, 20 pro Seite). |
+| `src/requests.ts` | Fachlogik: Anfragen, Zusagen mit einem Tipp (`pickTime`), Vorschläge, Annehmen, Ablehnen, Berechtigungen, Benachrichtigungen, Antwort-Links. |
+| `src/slots.ts` | Zeiten zum Antippen: Halbtage, freie Uhrzeiten, „frei ab“, gemerkte Dauer. |
+| `src/availability.ts` | Suche nach Gewerk, PLZ/Ort und Notfall, früheste freie zuerst; Blättern (`paged`, 20 pro Seite). |
 | `src/profile.ts` + `src/app/profil/` | Profil bearbeiten: Name, Gewerk, PLZ, Ort (E-Mail und Rolle fest); Handynummer bestätigen; Konto löschen. |
 | `src/instrumentation.ts` | Hintergrund-Job: Mail bei abgelaufener Einspruchsfrist (`notifyExpiredAppeals` in `src/requests.ts`). |
 | `src/phone.ts` | Handynummer per SMS-Code bestätigen (stateless, nur HMAC-Hash gespeichert); Pflicht für Notfall/kurzfristig. |
 | `src/deletion.ts` | Konto löschen: anonymisieren, offene/künftige Termine stornieren + Mail, Fotos/Kalender/Profil entfernen. |
-| `src/urgency.ts` | Scoring der Dringlichkeits-Selbsteinschätzung (siehe unten). |
+| `src/urgency.ts` | Dringlichkeit aus den Wunschzeiten (`urgencyOf`) und ihr Scoring (siehe unten). |
 | `src/pricing.ts` | Rabatte/Aufschläge (je Dringlichkeit, App-Buchung, Erstkunde; % oder €) und welche bei einer Buchung gelten. |
-| `src/calendar.ts` | Kalender: externe Termine, Blocker, Termine pro Tag, Buchbarkeitsprüfung bei jedem Vorschlag und jeder Annahme. |
+| `src/calendar.ts` | Kalender: externe Termine, Blocker, Termine pro Tag und **die eine Regel für „frei“** (`conflict`) – für angebotene Zeiten wie fürs Buchen. |
+| `src/app/anfrage-karte.tsx`, `zeitwahl.tsx` | Anfragekarte (Startseite und Antwort-Link) und die antippbaren Zeiten. |
+| `src/app/suche/`, `src/app/anfrage/` | Handwerker suchen und anfragen; `src/app/entwurf.ts` bewahrt die Eingaben nach einem Fehler auf (nur im Speicher, 10 Min., je Nutzer einer, höchstens 1000). |
+| `src/app/antwort/[token]/` | Antworten aus der Mail ohne Anmeldung – nur für eine Anfrage (`asParticipant` in `src/app/run.ts`). |
+| `src/app/willkommen/` | Letzter Schritt der Registrierung. |
 | `src/app/kalender/` | Kalenderansicht für Handwerker (Monatsraster + Tagesdetail). |
 | `src/app/datenschutz/` | Datenschutz-Hinweise (Entwurf) – Daten, Sichtbarkeit, Bewertung, Sperre, Einspruch. |
-| `src/accounts.ts` | Registrierung, Login-Link, signierte Tokens (HMAC, stateless). |
+| `src/accounts.ts` | Ein Link für Anmelden und Registrieren, signierte Tokens (HMAC, stateless). |
 | `src/context.ts` | `Ctx` = alle Abhängigkeiten (DB, Mailer, Ratelimit, URL, Secret). Fachlogik bekommt ihn als Parameter. |
 | `src/errors.ts` | `UserError` = Fehler, deren Text der Nutzer sehen darf. Alles andere wird nur geloggt. |
 | `src/time.ts` | Termine sind immer Europe/Berlin – unabhängig von der Zeitzone des Servers. |
 | `src/ratelimit.ts` | Spam-Bremse (In-Memory, pro Instanz). |
 | `src/auth.ts` / `src/app/login/route.ts` | Session-Cookie und Link-Einlösung – die einzigen Stellen mit Next-spezifischem Auth-Code. |
 | `src/*.test.ts` | Tests gegen echte In-Memory-SQLite + Mail-Postfach (`src/test-ctx.ts`) – keine Mocks. |
-| `e2e/*.e2e.ts` | Browser-Tests (parallel); scheitern auch bei Fehlern in der Browser-Konsole. Neue Tests legen über `registerAndLogin` (`e2e/helpers.ts`) eigene Nutzer an, statt Seed-Nutzer zu verändern. |
+| `e2e/*.e2e.ts` | Browser-Tests (parallel); scheitern auch bei Fehlern in der Browser-Konsole. Neue Tests legen über `registerAndLogin` (`e2e/helpers.ts`) eigene Nutzer an, statt Seed-Nutzer zu verändern; `anfragen` stellt eine Anfrage, `eigeneZeit` schlägt feste Daten vor. |
 | `src/app/image-picker.tsx` | Einzige Client-Komponente: verkleinert Fotos vor dem Upload im Browser auf max. 1600 px. |
-| `src/app/inserat/` | Inserat der Handwerker: Verfügbarkeit, Rabatte & Aufschläge. |
-| `src/app/globals.css` | Das gesamte Design (Farben, Knöpfe, Karten, Handy/Computer) – Gestaltungsregeln stehen oben in der Datei. |
+| `src/app/inserat/` | Inserat der Handwerker: was Kunden sehen, Notfälle, Termine pro Tag, Rabatte & Aufschläge. |
+| `src/app/globals.css` | Das gesamte Design (Farben, Knöpfe, Karten, Handy/Computer) und per `:has()`, was beim Antippen sichtbar wird – Gestaltungsregeln stehen oben in der Datei. |
 | `src/app/ui.tsx` | Navigation und Statusmeldung, von allen Seiten genutzt. |
 | `src/app/bild/[id]/route.ts` | Liefert Fotos aus (in der DB gespeichert) – nur an Kunde und Handwerker der Anfrage. |
 | `src/app/**` | Dünne UI: wenige Seiten ohne eigene Fachlogik, Server Actions rufen nur die Fachlogik auf. |
 
 Designentscheidungen:
-- **Vorschläge sind symmetrisch:** jede Seite kann vorschlagen, annehmen kann nur die Gegenseite. Gegenvorschlag ist damit kein Sonderfall.
-- **Status wird abgeleitet**, nicht gespeichert (`statusOf`) – ebenso, wer beim Termin am Zug ist (`turnOf`, im UI „du bist dran“).
+- **Vorschläge sind symmetrisch:** jede Seite kann vorschlagen, annehmen kann nur die Gegenseite. Wunschzeiten sind schlicht Zeitfenster
+  des Kunden. Ein eigener Vorschlag ersetzt die offenen der Gegenseite – so ist **immer genau eine Seite dran**.
+- **Ein Tipp, und der Termin steht** (`pickTime`): Mit der Wunschzeit hat der Kunde schon zugestimmt. Eine konkrete Uhrzeit, die ganz in
+  **einer** offenen Wunschzeit liegt, ist sofort bestätigt. Als Ganzes kann man eine Wunschzeit nicht annehmen.
+- **Wunschzeiten:** Mo–Fr vormittags (8–12) oder nachmittags (12–18), von morgen bis Tag 21; „heute“ geht nur als Notfall (ein Fenster
+  über 24 h, nur bei Handwerkern mit Häkchen). Alles andere geht über „Eigene Zeit“ –
+  in einer neuen Anfrage als Auswahl (ab morgen, 60 Tage, auch Wochenenden), damit sich nichts Ungültiges absenden lässt. In einer Wunschzeit genügt eine freie Stunde;
+  beim Zusagen wird immer voll geprüft.
+- **Was angeboten wird, lässt sich auch buchen:** `conflict` in `src/calendar.ts` entscheidet über beides (`src/slots.test.ts`).
+- **Kunden sehen je Halbtag nur frei oder belegt** – nie Titel oder Gründe. Auch Fehlermeldungen sagen ihnen nur, dass etwas nicht frei
+  ist (`reasonFor`); der Handwerker sieht den genauen Grund. Ein ungepflegter Kalender gilt als frei; gegen
+  Überlastung hilft ein Blocker mit Enddatum. Zugesagt wird nie automatisch.
+- **Kein eigener Client-Code für die Zeitwahl:** Dauer, Dringlichkeit und Hinweise schaltet CSS (`:has()`) um. Die Dauer gehört
+  zu keinem Formular (Enter sendet dort nichts ab), und jede Dauer hat ihr eigenes – abgeschickt wird nur, was sichtbar ist.
+- **Status wird abgeleitet**, nicht gespeichert (`statusOf`) – ebenso, wer beim Termin am Zug ist (`turnOf`, im UI „du bist dran“;
+  `myTurn` ist dasselbe in SQL für Sortierung und Zähler).
+- **Antwort-Links** in Terminmails gelten 7 Tage für genau eine Anfrage: nur annehmen, zusagen, vorschlagen, ablehnen und deren Fotos.
+  Sie melden nicht an und ändern beim Öffnen nichts. Bewusst nicht an `sessionVersion` gebunden (sie sollen auch nach dem Abmelden
+  gehen); geprüft wird bei jedem Aufruf, ob das Konto besteht und beteiligt ist. Wer die Mail weiterleitet, gibt diese Rechte weiter.
+  Die Seite sendet `Referrer-Policy: same-origin` – mit `no-referrer` lehnt Next Formulare ohne JavaScript ab (`Origin: null`).
 - **Login-Links** sind 15 Min. gültig und bis dahin mehrfach nutzbar – damit machen Link-Vorschauen von Mailprogrammen sie nicht kaputt.
-- **Registrierung:** Der Account entsteht erst beim Klick auf den Bestätigungslink – niemand kann fremde Adressen vorbelegen.
+- **Ein Feld für Anmelden und Registrieren:** Die Antwort im Browser ist immer gleich. Unbekannte Adressen bekommen einen Link zu
+  `/willkommen` (1 Stunde gültig); das Konto entsteht erst beim Absenden, die Adresse stammt nur aus dem Link.
 - **Abmelden** beendet alle Sitzungen des Users (auch auf anderen Geräten oder mit gestohlenem Cookie).
 - **Statusmeldungen** in der URL sind signiert – manipulierte `?flash=`-Links zeigen nichts an.
 - **Limits:** 5 Login-/Registrierungslinks pro Adresse und Stunde, 10 Anfragen pro Kunde und Tag.
@@ -78,7 +105,9 @@ Designentscheidungen:
 
 ### Dringlichkeits-Scoring
 
-Kunden geben bei jeder Anfrage an, wie dringend sie ist. Der Handwerker bewertet diese Einschätzung einmalig – jederzeit,
+Die Dringlichkeit ergibt sich aus der **spätesten** Wunschzeit (Berliner Kalendertage): bis 3 Tage kurzfristig, bis 10 Tage normal,
+danach später. Wer mehr Spielraum lässt, fragt also automatisch weniger dringend an; nur „Notfall“ wählt der Kunde selbst. Die Anzeige
+vor dem Absenden steckt in `globals.css`, maßgeblich ist `urgencyOf`. Der Handwerker bewertet die Dringlichkeit einmalig – jederzeit,
 auch ohne Annahme oder nach Storno (gerade übertriebene Notfälle sollen bewertbar sein):
 
 | Bewertung | Punkte |
@@ -97,7 +126,8 @@ auch ohne Annahme oder nach Storno (gerade übertriebene Notfälle sollen bewert
 - **Bewertungen hängen an der Handynummer:** Notfall-/kurzfristige Anfragen nur mit per SMS bestätigter Nummer; eine Nummer
   gehört höchstens einem aktiven Konto; Bewertungen aller Konten mit derselben Nummer (auch gelöschter) werden zusammengezählt
   → eine Sperre lässt sich weder mit einem neuen Konto noch durch Löschen umgehen.
-- Handwerker sehen bei jeder Anfrage die Bewertungsbilanz des Kunden; erklärt auf `/datenschutz`
+- Handwerker sehen bei jeder Anfrage die Bilanz des Kunden in einem Satz („4 von 5 ohne Übertreibung“, `summaryOf`), Kunden ihre eigene
+  im Profil; eine Sperre ist immer sichtbar. Offen gefragt wird nur bei dringenden Anfragen oder gesperrten Kunden. Erklärt auf `/datenschutz`
 
 Stellschrauben: `RATING_POINTS`, `START`, `WINDOW` in `src/urgency.ts`, Beispiele als Tabelle in `src/urgency.test.ts`.
 Werden die Regeln geändert, auch den Text auf `src/app/datenschutz/page.tsx` anpassen.
@@ -115,10 +145,11 @@ Handwerker hinterlegen im Inserat Regeln – je Dringlichkeit (Aufschlag oder Ra
 
 - **Storno:** nur der Kunde; unbestätigte Anfragen jederzeit, bestätigte nur, wenn der Termin (bzw. Beginn des Zeitfensters)
   noch ≥ 24 h entfernt ist. Danach sind keine Aktionen mehr möglich, der Handwerker bekommt eine Mail.
-- **Buchbarkeit:** Jeder Vorschlag (auch Gegenvorschläge des Kunden) und jede Annahme wird geprüft: blockiert? Überschneidung
+- **Buchbarkeit:** Jeder Vorschlag (auch Gegenvorschläge des Kunden), jede Zusage und jede Annahme wird geprüft: blockiert? Überschneidung
   mit App- oder externem Termin? Tageslimit erreicht? Kunden sehen dabei keine privaten Details des Handwerkers.
 - **Termine pro Tag** zählt App- und externe Termine am Berliner Kalendertag ihres Beginns; Stornierte zählen nicht.
-- **Keine Doppelbuchung:** Die Annahme ist eine einzige bedingte SQL-Anweisung – auch bei gleichzeitigen Annahmen gewinnt nur eine.
+- **Keine Doppelbuchung:** Annahme und Zusage nutzen dieselbe bedingte SQL-Anweisung (`confirmation`) – auch gleichzeitig gewinnt nur
+  eine, und es bleibt kein verwaister Termin.
 - **Erstkundenrabatt** gilt genau einmal je Kunde und Handwerker (stornierte Aufträge zählen nicht; bei parallelen Anfragen
   verliert die später bestätigte den Rabatt – atomar in derselben Anweisung).
 

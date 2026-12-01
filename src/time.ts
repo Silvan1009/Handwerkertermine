@@ -19,15 +19,26 @@ export function parseLocal(s: string) {
   return new Date(asUtc - offsetMin(new Date(guess)) * 60_000);
 }
 
+const days = new Intl.DateTimeFormat("sv-SE", { timeZone: TZ }); // einmal angelegt: die Suche rechnet viele Tage aus
 /** Berliner Kalendertag eines Zeitpunkts als „YYYY-MM-DD“. */
-export const dayKey = (d: Date) => d.toLocaleDateString("sv-SE", { timeZone: TZ });
+export const dayKey = (d: Date) => days.format(d);
+
+// Rechnen mit Kalendertagen läuft in UTC – dort hat jeder Tag 24 Stunden.
+const utcDay = (key: string) => Date.parse(`${key}T00:00Z`);
+export const addDays = (key: string, n: number) => new Date(utcDay(key) + n * 86_400_000).toISOString().slice(0, 10);
+export const daysBetween = (a: string, b: string) => (utcDay(b) - utcDay(a)) / 86_400_000;
+/** 0 = Montag … 6 = Sonntag */
+export const weekday = (key: string) => (new Date(utcDay(key)).getUTCDay() + 6) % 7;
 
 /** Beginn und Ende (exklusiv) eines Berliner Kalendertags – berücksichtigt 23-/25-Stunden-Tage. */
 export function dayRange(key: string): [Date, Date] {
-  const [y, m, d] = key.split("-").map(Number);
-  const next = new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
-  return [parseLocal(`${key}T00:00`), parseLocal(`${next}T00:00`)];
+  return [parseLocal(`${key}T00:00`), parseLocal(`${addDays(key, 1)}T00:00`)];
 }
 
 export const formatLocal = (d: Date) =>
   d.toLocaleString("de-DE", { timeZone: TZ, weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+export const formatTime = (d: Date) => d.toLocaleTimeString("de-DE", { timeZone: TZ, hour: "2-digit", minute: "2-digit" });
+export const formatDay = (d: Date) => d.toLocaleDateString("de-DE", { timeZone: TZ, weekday: "short", day: "2-digit", month: "2-digit" });
+/** „Mo., 07.01., 08:00 – 10:00“; das Enddatum steht nur da, wenn es ein anderer Tag ist. */
+export const formatRange = (start: Date, end: Date) =>
+  `${formatLocal(start)} – ${dayKey(start) === dayKey(end) ? formatTime(end) : formatLocal(end)}`;

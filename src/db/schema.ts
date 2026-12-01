@@ -2,7 +2,6 @@ import { relations, sql } from "drizzle-orm";
 import { blob, index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import type { Condition, Pricing } from "../pricing";
 
-export const LEVELS = ["frei", "eingeschraenkt", "ausgebucht"] as const;
 export const CATEGORIES = ["notfall", "kurzfristig", "normal", "spaet"] as const;
 // gut = passend, schlecht = übertrieben, katastrophe = stark übertrieben, unterschaetzt = dringender als angegeben (keine Strafe)
 export const RATINGS = ["gut", "schlecht", "katastrophe", "unterschaetzt"] as const;
@@ -10,7 +9,6 @@ export const APPEALS = ["offen", "zurueckgenommen", "bestaetigt"] as const;
 export const ROLES = ["kunde", "handwerker"] as const;
 export type Category = (typeof CATEGORIES)[number];
 export type Rating = (typeof RATINGS)[number];
-const level = () => text({ enum: LEVELS }); // null = keine Angabe
 
 export const users = sqliteTable(
   "users",
@@ -22,11 +20,7 @@ export const users = sqliteTable(
   trade: text(),
   plz: text(),
   ort: text(),
-  // Inserat: wie frei ist der Handwerker je Dringlichkeit (nur für Handwerker relevant)
-  notfall: level(),
-  kurzfristig: level(),
-  normal: level(),
-  spaet: level(),
+  notfall: integer({ mode: "boolean" }).notNull().default(false), // Handwerker nimmt Notfälle an; „frei ab“ ergibt sich aus dem Kalender
   pricing: text({ mode: "json" }).$type<Pricing>(), // Rabatt-/Aufschlagsregeln
   sessionVersion: integer().notNull().default(0), // hochzählen = alle Sitzungen des Users ungültig
   maxPerDay: integer(), // Handwerker: max. Termine pro Tag (App + extern), null = unbegrenzt
@@ -46,8 +40,8 @@ export const requests = sqliteTable(
     customerId: integer().notNull().references(() => users.id),
     craftsmanId: integer().notNull().references(() => users.id),
     description: text().notNull(),
-    urgency: text({ enum: CATEGORIES }).notNull(), // Selbsteinschätzung des Kunden
-    urgencyRating: text({ enum: RATINGS }), // Bewertung der Selbsteinschätzung durch den Handwerker
+    urgency: text({ enum: CATEGORIES }).notNull(), // aus den Wunschzeiten abgeleitet (urgencyOf) oder Notfall
+    urgencyRating: text({ enum: RATINGS }), // Bewertung der Dringlichkeit durch den Handwerker
     ratedAt: integer({ mode: "timestamp" }),
     appeal: text({ enum: APPEALS }), // Einspruch des Kunden gegen die Bewertung; null = keiner
     appealReason: text(),
@@ -62,7 +56,7 @@ export const requests = sqliteTable(
   (t) => [index("requests_customer").on(t.customerId), index("requests_craftsman").on(t.craftsmanId)],
 );
 
-/** Vorschlag: fester Termin oder Zeitfenster – beides ist start..end. */
+/** Vorschlag: fester Termin oder Zeitfenster – beides ist start..end. Wunschzeiten des Kunden sind Zeitfenster. */
 export const options = sqliteTable(
   "options",
   {

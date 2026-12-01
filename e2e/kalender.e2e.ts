@@ -1,5 +1,6 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import { sign } from "../src/accounts";
+import { folgen } from "./helpers";
 
 // Kalender von Weber Malerbetrieb (4) im März 2030 – kollidiert nicht mit flow.e2e.ts (nutzt 1 und 2).
 const browserErrors: string[] = [];
@@ -21,54 +22,64 @@ const entries = (page: Page) => page.locator("#eintraege li");
 const day = (page: Page, tag: string) => page.locator(`[data-tag="${tag}"]`);
 const count = (page: Page, tag: string) => day(page, tag).locator("small"); // „n“ bzw. „n/max“ in der Zelle
 
-async function blocker(page: Page, tag: string, art: string, von = "", bis = "", grund = "") {
+/** Ein Tipp: Tag öffnen und „Vormittag“, „Nachmittag“ oder „Ganzer Tag“ antippen. */
+async function blockieren(page: Page, tag: string, knopf: string) {
   await page.goto(`/kalender?tag=${tag}`);
-  const f = form(page, "Blocker");
-  await f.locator("[name=art]").selectOption(art);
-  if (von) await f.locator("[name=von]").fill(von);
-  if (bis) await f.locator("[name=bis]").fill(bis);
-  if (grund) await f.locator("[name=title]").fill(grund);
-  await f.getByRole("button", { name: "Blocker eintragen" }).click();
+  await form(page, "Blockieren").getByRole("button", { name: knopf }).click();
   await expect(page.getByText("✅ Blocker eingetragen")).toBeVisible();
 }
 
-async function extern(page: Page, tag: string, von: string, bis: string, titel: string) {
+async function eintrag(page: Page, tag: string, o: { kind: string; von?: string; bis?: string; bisTag?: string; titel: string }) {
   await page.goto(`/kalender?tag=${tag}`);
-  const f = form(page, "Externer Termin");
-  await f.locator("[name=von]").fill(von);
-  await f.locator("[name=bis]").fill(bis);
-  await f.locator("[name=title]").fill(titel);
-  await f.getByRole("button", { name: "Termin eintragen" }).click();
+  await page.locator("summary", { hasText: "Termin, Uhrzeit oder Urlaub" }).click();
+  const f = form(page, "Eintrag");
+  await f.locator("[name=kind]").selectOption(o.kind);
+  if (o.von) await f.locator("[name=von]").fill(o.von);
+  if (o.bis) await f.locator("[name=bis]").fill(o.bis);
+  if (o.bisTag) await f.locator("[name=bisTag]").fill(o.bisTag);
+  await f.locator("[name=title]").fill(o.titel);
+  await f.getByRole("button", { name: "Eintragen" }).click();
 }
+const extern = (page: Page, tag: string, von: string, bis: string, titel: string) => eintrag(page, tag, { kind: "extern", von, bis, titel });
 
 test("Kalender öffnen über die Startseite", async ({ browser }) => {
   const hw = await loginAs(browser, WEBER);
-  await hw.getByRole("link", { name: "📅 Kalender" }).click();
+  await folgen(hw.getByRole("link", { name: "📅 Kalender" }));
   await expect(hw.getByRole("heading", { name: "📅 Kalender" })).toBeVisible();
   await expect(hw.locator("[data-tag]").first()).toBeVisible(); // Monatsraster
   // Monat blättern behält den gewählten Tag
   await hw.goto("/kalender?tag=2030-03-11");
   await expect(hw.getByText("März 2030")).toBeVisible();
-  await hw.getByRole("link", { name: "Nächster Monat" }).click();
+  await folgen(hw.getByRole("link", { name: "Nächster Monat" }));
   await expect(hw.getByText("April 2030")).toBeVisible();
   await expect(hw.getByRole("heading", { name: "Montag, 11.03.2030" })).toBeVisible();
 });
 
-test("Blocker: ganzer Tag, Vormittag, eigene Stunden", async ({ browser }) => {
+test("Blocker: mit einem Tipp ganzer Tag oder Vormittag, dazu eigene Stunden und Urlaub über mehrere Tage", async ({ browser }) => {
   const hw = await loginAs(browser, WEBER);
 
-  await blocker(hw, "2030-03-11", "ganz");
+  await blockieren(hw, "2030-03-11", "Ganzer Tag");
+  for (const b of await form(hw, "Blockieren").getByRole("button").all()) await expect(b).toBeDisabled(); // schon blockiert
   await expect(entries(hw)).toHaveCount(1);
   await expect(entries(hw).first()).toContainText("🚫 ganzer Tag");
   await expect(day(hw, "2030-03-11")).toContainText("🚫");
   await expect(day(hw, "2030-03-10")).not.toContainText("🚫"); // endet um Mitternacht, nicht am Vortag
 
-  await blocker(hw, "2030-03-12", "vormittag");
+  await blockieren(hw, "2030-03-12", "Vormittag");
+  await expect(form(hw, "Blockieren").getByRole("button", { name: "Vormittag" })).toBeDisabled();
+  await expect(form(hw, "Blockieren").getByRole("button", { name: "Nachmittag" })).toBeEnabled();
   await expect(entries(hw).first()).toContainText("🚫 08:00–12:00");
   await expect(day(hw, "2030-03-12")).toContainText("🚫");
 
-  await blocker(hw, "2030-03-13", "eigene", "14:00", "15:30", "Arzt");
+  await eintrag(hw, "2030-03-13", { kind: "blocker", von: "14:00", bis: "15:30", titel: "Arzt" });
   await expect(entries(hw).first()).toContainText("🚫 14:00–15:30 Arzt");
+
+  await eintrag(hw, "2030-03-25", { kind: "blocker", bisTag: "2030-03-28", titel: "Urlaub" });
+  await expect(hw.getByText("✅ Blocker eingetragen")).toBeVisible();
+  for (const d of ["25", "26", "27", "28"]) await expect(day(hw, `2030-03-${d}`)).toContainText("🚫");
+  for (const d of ["24", "29"]) await expect(day(hw, `2030-03-${d}`)).not.toContainText("🚫");
+  await eintrag(hw, "2030-03-30", { kind: "blocker", von: "14:00", titel: "unvollständig" });
+  await expect(hw.getByText("❌ Bitte Uhrzeit von und bis angeben")).toBeVisible();
 
   // Ansicht bleibt nach dem Neuladen erhalten
   await hw.goto("/kalender?tag=2030-03-11");
@@ -83,19 +94,21 @@ test("Externer Termin anlegen und Termine pro Tag setzen", async ({ browser }) =
   await expect(entries(hw).first()).toContainText("📒 09:00–11:00 Frau Meier (telefonisch)");
   await expect(count(hw, "2030-03-14")).toHaveText("1");
 
-  const max = form(hw, "Termine pro Tag");
-  await max.locator("[name=maxPerDay]").fill("2");
-  await max.getByRole("button", { name: "Speichern" }).click();
-  await expect(hw.getByText("✅ Termine pro Tag gespeichert")).toBeVisible();
-  await expect(form(hw, "Termine pro Tag").locator("[name=maxPerDay]")).toHaveValue("2");
+  // „Termine pro Tag“ wird im Inserat eingestellt
+  const maxProTag = async (n: string) => {
+    await hw.goto("/inserat");
+    await form(hw, "Verfügbarkeit").locator("[name=maxPerDay]").fill(n);
+    await form(hw, "Verfügbarkeit").getByRole("button", { name: "Speichern" }).click();
+    await expect(hw.getByText("✅ Verfügbarkeit gespeichert")).toBeVisible();
+    await expect(form(hw, "Verfügbarkeit").locator("[name=maxPerDay]")).toHaveValue(n);
+    await hw.goto("/kalender?tag=2030-03-14");
+  };
+  await maxProTag("2");
   await expect(count(hw, "2030-03-14")).toHaveText("1/2");
   await expect(count(hw, "2030-03-15")).toHaveText("0/2");
 
   // leer = unbegrenzt
-  await form(hw, "Termine pro Tag").locator("[name=maxPerDay]").fill("");
-  await form(hw, "Termine pro Tag").getByRole("button", { name: "Speichern" }).click();
-  await expect(hw.getByText("✅ Termine pro Tag gespeichert")).toBeVisible();
-  await expect(form(hw, "Termine pro Tag").locator("[name=maxPerDay]")).toHaveValue("");
+  await maxProTag("");
   await expect(count(hw, "2030-03-14")).toHaveText("1");
 
   // Ende vor Beginn → Fehlermeldung, nichts gespeichert

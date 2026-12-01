@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { endAllSessions, openFlash, redeem, register, sealFlash, sendLoginLink, sessionToken, sessionUser, sign, verify } from "./accounts";
+import { endAllSessions, openFlash, openRegistration, redeem, register, sealFlash, sendLink, sessionToken, sessionUser, sign, verify } from "./accounts";
 import type { Ctx } from "./context";
 import { testCtx } from "./test-ctx";
 
@@ -23,41 +23,65 @@ describe("Registrierung, Login, Sitzung", () => {
   let ctx: Ctx, mails: Awaited<ReturnType<typeof testCtx>>["mails"];
   beforeEach(async () => ({ ctx, mails } = await testCtx()));
   const tokenFrom = (text: string) => text.match(/token=(\S+)/)![1];
-  const erika = { name: "Erika", email: " Erika@Example.com ", role: "kunde" };
+  /** Link anfordern und Konto anlegen. */
+  async function anlegen(email: string, data: object = { name: "Erika", role: "kunde" }) {
+    await sendLink(ctx, email);
+    return register(ctx, { ...data, token: tokenFrom(mails.at(-1)!.text) });
+  }
 
-  it("Account entsteht erst beim Einlösen des Links", async () => {
-    await register(ctx, erika);
+  it("unbekannte Adresse: Link zum Anlegen, das Konto entsteht erst beim Absenden", async () => {
+    await sendLink(ctx, " Erika@Example.com ");
+    expect(mails[0]).toMatchObject({ to: "erika@example.com", subject: "Willkommen bei Handwerkertermine" });
+    expect(mails[0].text).toContain("http://app/willkommen?token=");
+    const token = tokenFrom(mails[0].text);
+    expect(await openRegistration(ctx, token)).toEqual({ email: "erika@example.com", user: undefined });
+    expect(await redeem(ctx, token)).toBeUndefined(); // Öffnen allein legt nichts an und meldet niemanden an
     expect(await ctx.db.query.users.findMany()).toHaveLength(0);
-    expect(mails[0]).toMatchObject({ to: "erika@example.com", subject: "Registrierung bestätigen" });
-    const user = await redeem(ctx, tokenFrom(mails[0].text));
-    expect(user).toMatchObject({ name: "Erika", email: "erika@example.com", role: "kunde", trade: null });
-    expect(await redeem(ctx, tokenFrom(mails[0].text))).toMatchObject({ id: user!.id }); // erneut: kein Duplikat
+    expect(await register(ctx, { token, name: "Erika", role: "kunde", trade: "Maler", plz: "80331" }))
+      .toMatchObject({ name: "Erika", email: "erika@example.com", role: "kunde", trade: null, plz: "80331" });
   });
 
-  it("fremde Registrierung einer bestehenden Adresse ändert nichts und schickt nur einen Login-Link", async () => {
-    await redeem(ctx, (await register(ctx, erika), tokenFrom(mails[0].text)));
-    await register(ctx, { name: "Fremder", email: "erika@example.com", role: "handwerker", trade: "Maler" });
+  it("bekannte Adresse: Login-Link", async () => {
+    const user = await anlegen("erika@example.com");
+    await sendLink(ctx, "ERIKA@example.com");
     expect(mails[1].subject).toBe("Dein Login-Link");
-    expect(await redeem(ctx, tokenFrom(mails[1].text))).toMatchObject({ name: "Erika", role: "kunde" });
+    expect(await redeem(ctx, tokenFrom(mails[1].text))).toMatchObject({ id: user.id });
   });
 
-  it("Handwerker braucht ein Gewerk", async () => {
-    await expect(register(ctx, { name: "H", email: "h@x.de", role: "handwerker" })).rejects.toThrow("Gewerk");
+  it("doppelt genutzter Link ändert das Konto nicht, sondern meldet nur an", async () => {
+    const user = await anlegen("erika@example.com");
+    const token = tokenFrom(mails[0].text);
+    expect(await register(ctx, { token, name: "Fremder", role: "handwerker", trade: "Maler" })).toEqual(user);
+    expect(await redeem(ctx, token)).toEqual(user);
+    expect(await ctx.db.query.users.findMany()).toEqual([user]);
   });
 
-  it("unbekannte Mail: kein Link, kein Fehler (verrät nichts)", async () => {
-    await sendLoginLink(ctx, "niemand@x.de");
-    expect(mails).toHaveLength(0);
+  it("die E-Mail stammt nur aus dem Link; andere oder abgelaufene Tokens legen nichts an", async () => {
+    const user = await anlegen("erika@example.com", { name: "Erika", role: "kunde", email: "chef@example.com" });
+    expect(user.email).toBe("erika@example.com");
+    const data = { name: "X", role: "kunde" };
+    const tokens = ["quatsch", sign("login", { email: "x@x.de" }, ctx.secret, 1000), sign("register", { email: "x@x.de" }, "anders", 1000), sign("register", { email: "x@x.de" }, ctx.secret, -1)];
+    for (const token of tokens) await expect(register(ctx, { ...data, token })).rejects.toThrow("ungültig oder abgelaufen");
+    expect(await ctx.db.query.users.findMany()).toHaveLength(1);
   });
 
-  it("höchstens 5 Links pro Adresse und Stunde", async () => {
-    for (let i = 0; i < 5; i++) await sendLoginLink(ctx, "a@x.de");
-    await expect(sendLoginLink(ctx, "A@x.de")).rejects.toThrow("Zu viele Versuche");
+  it("Pflichtangaben: Name, Rolle, bei Handwerkern das Gewerk; PLZ nur fünfstellig", async () => {
+    const reg = (data: object) => anlegen("h@x.de", data);
+    await expect(reg({ name: "H", role: "handwerker" })).rejects.toThrow("Gewerk");
+    await expect(reg({ name: " ", role: "kunde" })).rejects.toThrow("Name");
+    await expect(reg({ name: "H", role: "admin" })).rejects.toThrow();
+    await expect(reg({ name: "H", role: "kunde", plz: "80" })).rejects.toThrow("5 Ziffern");
+    expect(await ctx.db.query.users.findMany()).toHaveLength(0);
+  });
+
+  it("höchstens 5 Links pro Adresse und Stunde – egal ob bekannt oder nicht", async () => {
+    for (let i = 0; i < 5; i++) await sendLink(ctx, "a@x.de");
+    await expect(sendLink(ctx, "A@x.de")).rejects.toThrow("Zu viele Versuche");
+    expect(mails).toHaveLength(5);
   });
 
   it("Abmelden macht alle Sitzungen ungültig", async () => {
-    await register(ctx, erika);
-    const user = (await redeem(ctx, tokenFrom(mails[0].text)))!;
+    const user = await anlegen("erika@example.com");
     const token = sessionToken(ctx, user);
     expect(await sessionUser(ctx, token)).toMatchObject({ id: user.id });
     await endAllSessions(ctx, user.id);

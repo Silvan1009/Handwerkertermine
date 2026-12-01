@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Ctx } from "./context";
-import { users } from "./db/schema";
+import { users, type Category } from "./db/schema";
 import { appealRating, cancelRequest, createRequest, decideAppeal, rateUrgency, type User } from "./requests";
-import { testCtx } from "./test-ctx";
+import { testCtx, wunsch } from "./test-ctx";
 import { scoreOf, standingOf } from "./urgency";
 
 let ctx: Ctx, mails: Awaited<ReturnType<typeof testCtx>>["mails"];
@@ -15,15 +15,15 @@ beforeEach(async () => {
     .values([
       { name: "K1", email: "k1@x.de", role: "kunde", phoneHash: "k1" }, // bestätigte Nummer: Notfall erlaubt
       { name: "K2", email: "k2@x.de", role: "kunde" },
-      { name: "H1", email: "h1@x.de", role: "handwerker" },
-      { name: "H2", email: "h2@x.de", role: "handwerker" },
+      { name: "H1", email: "h1@x.de", role: "handwerker", notfall: true },
+      { name: "H2", email: "h2@x.de", role: "handwerker", notfall: true },
     ])
     .returning();
 });
 
-const anfrage = (urgency = "notfall") => createRequest(ctx, kunde, { craftsmanId: handwerker.id, description: "Rohrbruch", urgency });
+const anfrage = (urgency: Category = "notfall") => createRequest(ctx, kunde, { craftsmanId: handwerker.id, description: "Rohrbruch", ...wunsch(urgency) });
 /** Anfrage, die der Handwerker sofort (ohne Annahme) bewertet. */
-const bewertet = async (rating: string, urgency = "notfall") => {
+const bewertet = async (rating: string, urgency: Category = "notfall") => {
   const r = await anfrage(urgency);
   await rateUrgency(ctx, handwerker, r.id, rating);
   return r;

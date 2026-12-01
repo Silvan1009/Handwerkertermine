@@ -4,7 +4,7 @@ import type { Ctx } from "./context";
 import { requests, users } from "./db/schema";
 import { appealRating, createRequest, decideAppeal, notifyExpiredAppeals, rateUrgency, type User } from "./requests";
 import { DAY } from "./ratelimit";
-import { testCtx } from "./test-ctx";
+import { testCtx, wunsch } from "./test-ctx";
 import { formatLocal } from "./time";
 import { appealDeadline, standingOf, standingsOf } from "./urgency";
 
@@ -26,7 +26,7 @@ const t0 = new Date("2030-09-02T08:00:00Z");
 const at = (ms: number) => new Date(t0.getTime() + ms);
 /** Anfrage (normal – braucht keine bestätigte Handynummer), vom Handwerker als ❌ bewertet, Kunde legt zum Zeitpunkt `appealedAt` Einspruch ein. */
 async function mitEinspruch(appealedAt = t0) {
-  const r = await createRequest(ctx, kunde, { craftsmanId: handwerker.id, description: "Heizung tropft", urgency: "normal" });
+  const r = await createRequest(ctx, kunde, { craftsmanId: handwerker.id, description: "Heizung tropft", ...wunsch("normal") });
   await rateUrgency(ctx, handwerker, r.id, "katastrophe");
   await appealRating(ctx, kunde, r.id, "War wirklich dringend", appealedAt);
   return r;
@@ -109,7 +109,7 @@ describe("Mail bei Fristablauf", () => {
   });
 
   it("ohne Sperre kein Sperrhinweis", async () => {
-    const r = await createRequest(ctx, kunde, { craftsmanId: handwerker.id, description: "Tür klemmt", urgency: "normal" });
+    const r = await createRequest(ctx, kunde, { craftsmanId: handwerker.id, description: "Tür klemmt", ...wunsch("normal") });
     await rateUrgency(ctx, handwerker, r.id, "schlecht"); // 👎: Score 1
     await appealRating(ctx, kunde, r.id, "War nicht übertrieben", t0);
     await notifyExpiredAppeals(ctx, at(7 * DAY));

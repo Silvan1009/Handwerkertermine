@@ -2,10 +2,10 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { sign } from "./accounts";
 import type { Ctx } from "./context";
-import { users } from "./db/schema";
+import { users, type Category } from "./db/schema";
 import { Phone, confirmPhone, pendingPhone, phoneHash, requestPhoneCode } from "./phone";
 import { createRequest, rateUrgency, type User } from "./requests";
-import { testCtx } from "./test-ctx";
+import { testCtx, wunsch } from "./test-ctx";
 import { standingOf, standingsOf } from "./urgency";
 
 let ctx: Ctx, sms: Awaited<ReturnType<typeof testCtx>>["sms"];
@@ -18,7 +18,7 @@ beforeEach(async () => {
     .values([
       { name: "K1", email: "k1@x.de", role: "kunde" },
       { name: "K2", email: "k2@x.de", role: "kunde" },
-      { name: "H1", email: "h1@x.de", role: "handwerker" },
+      { name: "H1", email: "h1@x.de", role: "handwerker", notfall: true },
     ])
     .returning();
 });
@@ -31,7 +31,7 @@ async function verifyPhone(u: User, phone = "0151 2345678") {
   await confirmPhone(ctx, u, { token, code: lastCode() });
   return load(u);
 }
-const anfrage = (u: User, urgency: string) => createRequest(ctx, u, { craftsmanId: handwerker.id, description: "Rohrbruch", urgency });
+const anfrage = (u: User, urgency: Category) => createRequest(ctx, u, { craftsmanId: handwerker.id, description: "Rohrbruch", ...wunsch(urgency) });
 
 it("Normalisierung: Leerzeichen/Bindestriche/Klammern raus, 0 → +49, 00 → +, nur +<8–15 Ziffern>", () => {
   for (const s of ["0151 2345678", "0151-234 5678", "(0151) 2345678", "0151/2345678", "+49 151 2345678", "0049 151 2345678"])
@@ -136,10 +136,10 @@ describe("Eine Nummer – ein aktives Konto", () => {
 
 describe("Pflicht für Notfall und kurzfristig", () => {
   it("ohne bestätigte Nummer nur normal/spät – mit Hinweis aufs Profil", async () => {
-    for (const u of ["notfall", "kurzfristig"]) await expect(anfrage(kunde, u)).rejects.toThrow(/bestätigter Handynummer.*\/profil/);
-    for (const u of ["normal", "spaet"]) await expect(anfrage(kunde, u)).resolves.toBeDefined();
+    for (const u of ["notfall", "kurzfristig"] as const) await expect(anfrage(kunde, u)).rejects.toThrow(/bestätigter Handynummer.*\/profil/);
+    for (const u of ["normal", "spaet"] as const) await expect(anfrage(kunde, u)).resolves.toBeDefined();
     const verified = await verifyPhone(kunde);
-    for (const u of ["notfall", "kurzfristig"]) await expect(anfrage(verified, u)).resolves.toBeDefined();
+    for (const u of ["notfall", "kurzfristig"] as const) await expect(anfrage(verified, u)).resolves.toBeDefined();
   });
 
   it("Anfrage an ein gelöschtes Handwerkerkonto → „Handwerker unbekannt“", async () => {

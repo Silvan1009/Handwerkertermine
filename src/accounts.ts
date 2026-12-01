@@ -3,11 +3,13 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Ctx } from "./context";
 import { ROLES, users } from "./db/schema";
+import { Plz } from "./profile";
+import { UserError } from "./errors";
 import { HOUR } from "./ratelimit";
 
 // Stateless, HMAC-signierte Tokens: `base64url(json).ablauf.signatur`. Keine Token-Tabelle nötig.
 // Login-Links sind bis zum Ablauf mehrfach nutzbar – dafür zerstören Mail-Scanner (Link-Vorschau) sie nicht.
-type Purpose = "login" | "register" | "session" | "flash" | "phone";
+type Purpose = "login" | "register" | "session" | "flash" | "phone" | "antwort";
 const hmac = (s: string, secret: string) => createHmac("sha256", secret).update(s).digest("base64url");
 
 export function sign(purpose: Purpose, data: object, secret: string, ttlMs: number, now = Date.now()) {
@@ -29,14 +31,14 @@ const Email = z.string().trim().toLowerCase().pipe(z.email("Ungültige E-Mail"))
 
 const RegisterInput = z
   .object({
+    token: z.string(),
     name: z.string().trim().min(1, "Name fehlt").max(100),
-    email: Email,
     role: z.enum(ROLES),
     trade: z.string().trim().max(100).optional(),
+    plz: Plz,
   })
   .refine((u) => u.role === "kunde" || u.trade, "Gewerk fehlt")
   .transform((u) => ({ ...u, trade: u.role === "handwerker" ? u.trade! : null }));
-type Registration = z.infer<typeof RegisterInput>;
 
 const LINK_TTL = 15 * 60_000;
 const SESSION_TTL = 30 * 24 * HOUR;
@@ -44,40 +46,46 @@ const SESSION_TTL = 30 * 24 * HOUR;
 const limitLinks = (ctx: Ctx, email: string) => ctx.limit(`link:${email}`, 5, HOUR);
 const findByEmail = (ctx: Ctx, email: string) => ctx.db.query.users.findFirst({ where: eq(users.email, email) });
 
-async function mailLoginLink(ctx: Ctx, user: { id: number; email: string }) {
-  const token = sign("login", { uid: user.id }, ctx.secret, LINK_TTL);
-  await ctx.send(user.email, "Dein Login-Link", `Hier anmelden (15 Min. gültig):\n${ctx.appUrl}/login?token=${token}`);
-}
-
-export async function sendLoginLink(ctx: Ctx, email: unknown) {
+/**
+ * Ein Feld für Anmelden UND Registrieren: Bekannte Adressen bekommen einen Login-Link, unbekannte einen Link, mit dem sie
+ * ihr Konto anlegen. Beides sieht im Browser gleich aus – das verrät nicht, wer registriert ist.
+ */
+export async function sendLink(ctx: Ctx, email: unknown) {
   const addr = Email.parse(email);
   limitLinks(ctx, addr);
   const user = await findByEmail(ctx, addr);
-  if (user) await mailLoginLink(ctx, user); // unbekannte Adresse: still nichts tun – verrät nicht, wer registriert ist
+  if (user) {
+    const token = sign("login", { uid: user.id }, ctx.secret, LINK_TTL);
+    await ctx.send(addr, "Dein Login-Link", `Hier anmelden (15 Min. gültig):\n${ctx.appUrl}/login?token=${token}`);
+  } else {
+    const token = sign("register", { email: addr }, ctx.secret, HOUR); // länger gültig: währenddessen wird das Formular ausgefüllt
+    await ctx.send(addr, "Willkommen bei Handwerkertermine", `Hier Konto anlegen (1 Stunde gültig):\n${ctx.appUrl}/willkommen?token=${token}`);
+  }
+}
+
+/** Zu welcher Adresse gehört dieser Registrierungslink, und gibt es das Konto schon? null = ungültig oder abgelaufen. */
+export async function openRegistration(ctx: Ctx, token: string) {
+  const reg = verify<{ email: string }>(token, "register", ctx.secret);
+  return reg && { email: reg.email, user: await findByEmail(ctx, reg.email) };
 }
 
 /**
- * Der Account entsteht erst beim Klick auf den Link (Daten stecken signiert im Token).
- * So kann niemand eine fremde Adresse mit eigenem Namen/Rolle vorbelegen.
+ * Legt das Konto an. Die Adresse stammt ausschließlich aus dem signierten Link – niemand kann eine fremde vorbelegen.
+ * Gibt es das Konto inzwischen, bleibt es unverändert: Man wird nur angemeldet (das Postfach ist bewiesen).
  */
 export async function register(ctx: Ctx, input: unknown) {
-  const u = RegisterInput.parse(input);
-  limitLinks(ctx, u.email);
-  const existing = await findByEmail(ctx, u.email);
-  if (existing) return mailLoginLink(ctx, existing);
-  const token = sign("register", u, ctx.secret, LINK_TTL);
-  await ctx.send(u.email, "Registrierung bestätigen", `Hier Registrierung abschließen (15 Min. gültig):\n${ctx.appUrl}/login?token=${token}`);
+  const { token, ...data } = RegisterInput.parse(input);
+  const reg = await openRegistration(ctx, token);
+  if (!reg) throw new UserError("Link ungültig oder abgelaufen – bitte neu anfordern");
+  await ctx.db.insert(users).values({ ...data, email: reg.email }).onConflictDoNothing();
+  return (await findByEmail(ctx, reg.email))!;
 }
 
-/** Löst einen Login- oder Registrierungslink ein → User oder null. */
+/** Löst einen Login-Link ein (oder einen Registrierungslink, dessen Konto es schon gibt) → User oder undefined. */
 export async function redeem(ctx: Ctx, token: string) {
   const login = verify<{ uid: number }>(token, "login", ctx.secret);
   if (login) return ctx.db.query.users.findFirst({ where: and(eq(users.id, login.uid), isNull(users.deletedAt)) }); // Link von vor der Löschung
-  const reg = verify<Registration>(token, "register", ctx.secret);
-  if (!reg) return undefined;
-  const { name, email, role, trade } = reg;
-  await ctx.db.insert(users).values({ name, email, role, trade }).onConflictDoNothing();
-  return findByEmail(ctx, email); // existierte die Adresse inzwischen: Login in diesen Account (Postfach ist bewiesen)
+  return (await openRegistration(ctx, token))?.user;
 }
 
 export const sessionToken = (ctx: Ctx, user: { id: number; sessionVersion: number }) =>
