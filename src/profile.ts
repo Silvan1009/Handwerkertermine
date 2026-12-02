@@ -5,11 +5,14 @@ import { users } from "./db/schema";
 import { UserError } from "./errors";
 import type { User } from "./requests";
 
+/** Einzeiliger Text: Namen und Gewerke stehen in Mails (auch im Betreff). Geprüft wird vor dem Kürzen der Ränder. */
+export const Line = z.string().refine((s) => !/[\r\n]/.test(s), "Keine Zeilenumbrüche erlaubt").trim();
+
 // "" bzw. fehlendes Feld = keine Angabe. Unbekannte Felder (z. B. email, role) verwirft Zod – sie sind nicht änderbar.
-const Optional = z.string().trim().max(100).optional().transform((v) => v || null);
+const Optional = Line.max(100).optional().transform((v) => v || null);
 export const Plz = z.string().trim().regex(/^(\d{5})?$/, "PLZ muss aus 5 Ziffern bestehen").optional().transform((v) => v || null);
 const ProfileInput = z.object({
-  name: z.string().trim().min(1, "Name fehlt").max(100),
+  name: Line.min(1, "Name fehlt").max(100),
   trade: Optional,
   plz: Plz,
   ort: Optional,

@@ -5,13 +5,13 @@ import { ctx } from "../../context";
 import { UserError } from "../../errors";
 import type { User } from "../../requests";
 import { PARTS, type Part } from "../../slots";
-import { dayKey } from "../../time";
+import { dayKey, isDay } from "../../time";
 import { back, run } from "../run";
 
 /** Gewählter Tag aus dem Formular (YYYY-MM-DD), sonst heute – landet auch im Rücksprung-Pfad. */
 const tagOf = (form: FormData) => {
   const t = String(form.get("tag") ?? "");
-  return /^\d{4}-\d{2}-\d{2}$/.test(t) ? t : dayKey(new Date());
+  return isDay(t) ? t : dayKey(new Date());
 };
 const field = (form: FormData, name: string) => String(form.get(name) ?? "").trim();
 

@@ -3,7 +3,7 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Ctx } from "./context";
 import { ROLES, users } from "./db/schema";
-import { Plz } from "./profile";
+import { Line, Plz } from "./profile";
 import { UserError } from "./errors";
 import { HOUR } from "./ratelimit";
 
@@ -22,19 +22,19 @@ export function verify<T>(token: string, purpose: Purpose, secret: string, now =
   if (!sig || rest.length) return null;
   const expected = Buffer.from(hmac(`${payload}.${exp}`, secret));
   const actual = Buffer.from(sig);
-  if (actual.length !== expected.length || !timingSafeEqual(actual, expected) || Number(exp) < now) return null;
+  if (actual.length !== expected.length || !timingSafeEqual(actual, expected) || !(Number(exp) >= now)) return null;
   const data = JSON.parse(Buffer.from(payload, "base64url").toString()); // signiert → stammt von uns
   return data.p === purpose ? data : null;
 }
 
-const Email = z.string().trim().toLowerCase().pipe(z.email("Ungültige E-Mail"));
+const Email = z.string().trim().toLowerCase().pipe(z.email("Ungültige E-Mail").max(254, "Ungültige E-Mail"));
 
 const RegisterInput = z
   .object({
     token: z.string(),
-    name: z.string().trim().min(1, "Name fehlt").max(100),
+    name: Line.min(1, "Name fehlt").max(100),
     role: z.enum(ROLES),
-    trade: z.string().trim().max(100).optional(),
+    trade: Line.max(100).optional(),
     plz: Plz,
   })
   .refine((u) => u.role === "kunde" || u.trade, "Gewerk fehlt")
@@ -55,7 +55,7 @@ export async function sendLink(ctx: Ctx, email: unknown) {
   limitLinks(ctx, addr);
   const user = await findByEmail(ctx, addr);
   if (user) {
-    const token = sign("login", { uid: user.id }, ctx.secret, LINK_TTL);
+    const token = sign("login", { uid: user.id, v: user.sessionVersion }, ctx.secret, LINK_TTL);
     await ctx.send(addr, "Dein Login-Link", `Hier anmelden (15 Min. gültig):\n${ctx.appUrl}/login?token=${token}`);
   } else {
     const token = sign("register", { email: addr }, ctx.secret, HOUR); // länger gültig: währenddessen wird das Formular ausgefüllt
@@ -63,10 +63,15 @@ export async function sendLink(ctx: Ctx, email: unknown) {
   }
 }
 
-/** Zu welcher Adresse gehört dieser Registrierungslink, und gibt es das Konto schon? null = ungültig oder abgelaufen. */
+/**
+ * Zu welcher Adresse gehört dieser Registrierungslink, und gibt es das Konto schon? null = ungültig oder abgelaufen.
+ * Hat sich das Konto seither einmal abgemeldet, gilt der Link nicht mehr.
+ */
 export async function openRegistration(ctx: Ctx, token: string) {
   const reg = verify<{ email: string }>(token, "register", ctx.secret);
-  return reg && { email: reg.email, user: await findByEmail(ctx, reg.email) };
+  if (!reg) return null;
+  const user = await findByEmail(ctx, reg.email);
+  return user?.sessionVersion ? null : { email: reg.email, user };
 }
 
 /**
@@ -81,11 +86,14 @@ export async function register(ctx: Ctx, input: unknown) {
   return (await findByEmail(ctx, reg.email))!;
 }
 
-/** Löst einen Login-Link ein (oder einen Registrierungslink, dessen Konto es schon gibt) → User oder undefined. */
+const activeUser = (ctx: Ctx, id: number) => ctx.db.query.users.findFirst({ where: and(eq(users.id, id), isNull(users.deletedAt)) });
+
+/** Wen meldet dieser Link an (Login-Link, oder Registrierungslink eines vorhandenen Kontos)? Liest nur. */
 export async function redeem(ctx: Ctx, token: string) {
-  const login = verify<{ uid: number }>(token, "login", ctx.secret);
-  if (login) return ctx.db.query.users.findFirst({ where: and(eq(users.id, login.uid), isNull(users.deletedAt)) }); // Link von vor der Löschung
-  return (await openRegistration(ctx, token))?.user;
+  const login = verify<{ uid: number; v: number }>(token, "login", ctx.secret);
+  if (!login) return (await openRegistration(ctx, token))?.user;
+  const user = await activeUser(ctx, login.uid);
+  return user?.sessionVersion === login.v ? user : undefined; // Abmelden und Löschen entwerten alte Links
 }
 
 export const sessionToken = (ctx: Ctx, user: { id: number; sessionVersion: number }) =>
@@ -93,7 +101,7 @@ export const sessionToken = (ctx: Ctx, user: { id: number; sessionVersion: numbe
 
 export async function sessionUser(ctx: Ctx, token: string) {
   const s = verify<{ uid: number; v: number }>(token, "session", ctx.secret);
-  const user = s && (await ctx.db.query.users.findFirst({ where: eq(users.id, s.uid) }));
+  const user = s && (await activeUser(ctx, s.uid));
   return user && user.sessionVersion === s.v ? user : undefined;
 }
 

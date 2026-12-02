@@ -45,6 +45,11 @@ describe("Handwerker suchen nach Gewerk und PLZ/Ort", () => {
     expect(await names({ notfall: true, trade: "heiz" })).toEqual(["Müller"]); // Özdemir nimmt keine Notfälle an
     expect(await names({ notfall: true, trade: "elektro", place: "berlin" })).toEqual([]);
   });
+
+  it("lädt nur, was die Suche braucht – nichts Persönliches", async () => {
+    const [c] = await findCraftsmen(ctx, { trade: "Maler" });
+    expect(Object.keys(c).sort()).toEqual(["id", "maxPerDay", "name", "nextFree", "notfall", "ort", "plz", "trade"]);
+  });
 });
 
 describe("Blättern", () => {

@@ -1,7 +1,9 @@
 import { expect, it } from "vitest";
-import type { Rating } from "./db/schema";
+import { PAGE_SIZE } from "./availability";
+import { requests, users, type Rating } from "./db/schema";
+import { testCtx } from "./test-ctx";
 import { parseLocal as t } from "./time";
-import { scoreOf, summaryOf, urgencyOf } from "./urgency";
+import { ratingRows, scoreOf, standingOf, summaryOf, urgencyOf } from "./urgency";
 
 const n = (r: Rating, k: number): Rating[] => Array(k).fill(r);
 
@@ -40,4 +42,28 @@ it("urgencyOf: zählt über die Sommerzeit hinweg richtig", () => {
 it("summaryOf: verständliche Bilanz", () => {
   expect(summaryOf([])).toBe("Noch keine Bewertungen");
   expect(summaryOf(["gut", "unterschaetzt", "schlecht", "gut", "katastrophe"])).toBe("3 von 5 ohne Übertreibung");
+});
+
+it("Bilanz und Punktestand zeigen dieselben letzten 10 Bewertungen", async () => {
+  const { ctx } = await testCtx();
+  const [kunde, hw] = await ctx.db
+    .insert(users)
+    .values([{ name: "K", email: "k@x.de", role: "kunde" }, { name: "H", email: "h@x.de", role: "handwerker" }])
+    .returning();
+  const alle: Rating[] = ["katastrophe", "katastrophe", ...n("gut", 9), "schlecht"]; // älteste zuerst
+  await ctx.db.insert(requests).values(alle.map((urgencyRating, i) => ({
+    customerId: kunde.id, craftsmanId: hw.id, description: "x", urgency: "normal" as const, conditions: [], urgencyRating, ratedAt: new Date(i * 60_000),
+  })));
+  expect(await standingOf(ctx, kunde.id)).toEqual({ ratings: ["schlecht", ...n("gut", 9)], score: 10, locked: false });
+});
+
+it("der Bewertungsstand sucht Anfragen nur über Kunde oder Nummer (er wird auf fast jeder Seite berechnet)", async () => {
+  const { ctx } = await testCtx();
+  const ids = Array.from({ length: PAGE_SIZE }, (_, i) => i + 1); // eine volle Seite – bei wenigen IDs plant SQLite anders
+  const { sql: text, params } = ratingRows(ctx, ids, new Date()).toSQL();
+  const plan = await (ctx.db as unknown as { $client: { execute(q: object): Promise<{ rows: { detail?: unknown }[] }> } }).$client
+    .execute({ sql: `explain query plan ${text}`, args: params });
+  const zugriffe = plan.rows.map((r) => String(r.detail)).filter((s) => /^(SCAN|SEARCH) requests/.test(s));
+  expect(zugriffe).toHaveLength(3); // je Teilabfrage einer
+  for (const z of zugriffe) expect(z).toMatch(/^SEARCH requests USING INDEX requests_(customer|phone) /);
 });

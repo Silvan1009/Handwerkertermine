@@ -24,7 +24,8 @@ export async function confirmPhoneAction(form: FormData) {
   const user = await currentUser();
   if (!user) return back();
   await run(async () => {
-    await confirmPhone(ctx, user, Object.fromEntries(form));
-    (await cookies()).delete(PHONE_COOKIE);
+    const jar = await cookies();
+    await confirmPhone(ctx, user, { token: jar.get(PHONE_COOKIE)?.value ?? "", code: form.get("code") });
+    jar.delete(PHONE_COOKIE);
   }, "Handynummer bestätigt", ziel(form));
 }

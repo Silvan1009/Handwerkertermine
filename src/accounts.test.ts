@@ -1,12 +1,15 @@
+import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { endAllSessions, openFlash, openRegistration, redeem, register, sealFlash, sendLink, sessionToken, sessionUser, sign, verify } from "./accounts";
 import type { Ctx } from "./context";
+import { users } from "./db/schema";
 import { testCtx } from "./test-ctx";
 
 describe("Tokens", () => {
   const t = sign("login", { uid: 42 }, "geheim", 1000, 0);
   it("gültiges Token liefert Daten", () => expect(verify(t, "login", "geheim", 999)).toMatchObject({ uid: 42 }));
   it("abgelaufen", () => expect(verify(t, "login", "geheim", 1001)).toBeNull());
+  it("ungültige Ablaufzeit", () => expect(verify(sign("login", { uid: 42 }, "geheim", NaN, 0), "login", "geheim", 0)).toBeNull());
   it("falsches Secret", () => expect(verify(t, "login", "anders", 0)).toBeNull());
   it("falscher Zweck (Login-Link ≠ Session)", () => expect(verify(t, "session", "geheim", 0)).toBeNull());
   it("manipulierte Daten", () => {
@@ -71,7 +74,19 @@ describe("Registrierung, Login, Sitzung", () => {
     await expect(reg({ name: " ", role: "kunde" })).rejects.toThrow("Name");
     await expect(reg({ name: "H", role: "admin" })).rejects.toThrow();
     await expect(reg({ name: "H", role: "kunde", plz: "80" })).rejects.toThrow("5 Ziffern");
+    ctx.limit = () => {}; // hier geht es um die Angaben, nicht um das Limit für Links
+    for (const bad of ["H\nBcc: x", "H\r", "H\r\n"]) {
+      await expect(reg({ name: bad, role: "kunde" })).rejects.toThrow("Keine Zeilenumbrüche");
+      await expect(reg({ name: "H", role: "handwerker", trade: bad })).rejects.toThrow("Keine Zeilenumbrüche");
+    }
     expect(await ctx.db.query.users.findMany()).toHaveLength(0);
+  });
+
+  it("überlange Adressen werden abgelehnt, bevor sie im Ratelimit landen", async () => {
+    const keys: string[] = [];
+    ctx.limit = (key) => void keys.push(key);
+    await expect(sendLink(ctx, `${"a".repeat(250)}@x.de`)).rejects.toThrow();
+    expect(keys).toEqual([]);
   });
 
   it("höchstens 5 Links pro Adresse und Stunde – egal ob bekannt oder nicht", async () => {
@@ -87,6 +102,27 @@ describe("Registrierung, Login, Sitzung", () => {
     await endAllSessions(ctx, user.id);
     expect(await sessionUser(ctx, token)).toBeUndefined();
     expect(await sessionUser(ctx, "quatsch")).toBeUndefined();
+  });
+
+  it("Abmelden macht auch alle vorher verschickten Links ungültig – Login- wie Registrierungslink", async () => {
+    const user = await anlegen("erika@example.com");
+    await sendLink(ctx, "erika@example.com");
+    const [registrierung, login] = mails.map((m) => tokenFrom(m.text));
+    for (const token of [registrierung, login]) expect(await redeem(ctx, token)).toMatchObject({ id: user.id });
+    await endAllSessions(ctx, user.id);
+    for (const token of [registrierung, login]) expect(await redeem(ctx, token)).toBeUndefined();
+    expect(await openRegistration(ctx, registrierung)).toBeNull();
+    await expect(register(ctx, { token: registrierung, name: "X", role: "kunde" })).rejects.toThrow("ungültig oder abgelaufen");
+    await sendLink(ctx, "erika@example.com");
+    expect(await redeem(ctx, tokenFrom(mails.at(-1)!.text))).toMatchObject({ id: user.id }); // ein neuer Link geht
+    expect(await redeem(ctx, sign("login", { uid: user.id }, ctx.secret, 60_000))).toBeUndefined(); // ohne Version nie
+  });
+
+  it("gelöschtes Konto: auch eine Sitzung mit passender Version gilt nicht mehr", async () => {
+    const user = await anlegen("erika@example.com");
+    const token = sessionToken(ctx, user);
+    await ctx.db.update(users).set({ deletedAt: new Date() }).where(eq(users.id, user.id));
+    expect(await sessionUser(ctx, token)).toBeUndefined();
   });
 
   it("Statusmeldungen: nur signierte werden angezeigt", () => {

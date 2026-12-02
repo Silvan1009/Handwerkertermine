@@ -4,8 +4,9 @@ import { z } from "zod";
 import type { Ctx } from "./context";
 import { calendarEntries, options, requests, users } from "./db/schema";
 import { UserError } from "./errors";
+import { validId } from "./ids";
 import type { User } from "./requests";
-import { dayKey, dayRange, parseLocal } from "./time";
+import { LocalDate, dayKey, dayRange, isDay, parseLocal } from "./time";
 
 export type Entry = typeof calendarEntries.$inferSelect;
 
@@ -20,9 +21,6 @@ export type Calendar = { items: CalendarItem[]; max: number | null };
 function craftsmanOnly(user: User) {
   if (user.role !== "handwerker") throw new UserError("Nicht erlaubt");
 }
-
-// Formularwerte sind Berliner Ortszeit; Date-Objekte (Tests) werden direkt übernommen.
-const LocalDate = z.preprocess((v) => (typeof v === "string" ? parseLocal(v) : v), z.date("Ungültiges Datum"));
 
 const EntryInput = z
   .object({
@@ -44,6 +42,7 @@ export async function addEntry(ctx: Ctx, user: User, input: unknown): Promise<En
 /** Zeitraum aus Tag(en) und Uhrzeiten (HH:MM). Ohne Uhrzeiten gelten ganze Tage, ohne `lastDay` nur der eine Tag. */
 export function entrySpan({ day, lastDay, from, to }: { day: string; lastDay?: string; from?: string; to?: string }) {
   const last = lastDay || day;
+  if (!isDay(day) || !isDay(last)) throw new UserError("Ungültiges Datum");
   if (!from && !to) return { start: dayRange(day)[0], end: dayRange(last)[1] };
   if (!from || !to) throw new UserError("Bitte Uhrzeit von und bis angeben (oder beide leer lassen)");
   return { start: parseLocal(`${day}T${from}`), end: parseLocal(`${last}T${to}`) };
@@ -51,6 +50,7 @@ export function entrySpan({ day, lastDay, from, to }: { day: string; lastDay?: s
 
 /** Eigenen Eintrag löschen. */
 export async function deleteEntry(ctx: Ctx, user: User, entryId: number): Promise<void> {
+  validId(entryId);
   const deleted = await ctx.db
     .delete(calendarEntries)
     .where(and(eq(calendarEntries.id, entryId), eq(calendarEntries.craftsmanId, user.id)))
@@ -58,10 +58,10 @@ export async function deleteEntry(ctx: Ctx, user: User, entryId: number): Promis
   if (!deleted.length) throw new UserError("Nicht erlaubt");
 }
 
-// "" aus dem Formular = unbegrenzt
+// leer = unbegrenzt
 const MAX = "Termine pro Tag: ganze Zahl von 1 bis 50 (leer = unbegrenzt)";
 const MaxInput = z.object({
-  maxPerDay: z.preprocess((v) => (v === "" ? null : Number(v)), z.number(MAX).int(MAX).min(1, MAX).max(50, MAX).nullable()),
+  maxPerDay: z.preprocess((v) => (String(v ?? "").trim() === "" ? null : Number(v)), z.number(MAX).int(MAX).min(1, MAX).max(50, MAX).nullable()),
 });
 
 /** Max. Termine pro Tag. input: { maxPerDay: "" (= unbegrenzt) | Zahl ≥ 1 }. Nur Handwerker. */

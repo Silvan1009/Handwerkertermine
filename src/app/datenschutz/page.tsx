@@ -63,7 +63,9 @@ export default function Datenschutz() {
         speichern wir, um die Frist zu berechnen.</p>
       <p><b>Bewertungen hängen an der Handynummer:</b> Hast du eine Nummer bestätigt, werden Bewertungen aller Konten mit derselben
         Nummer zusammengezählt – auch die eines früher gelöschten Kontos. So lässt sich eine Sperre nicht mit einem neuen Konto
-        umgehen. Eine Nummer kann immer nur bei einem aktiven Konto hinterlegt sein.</p>
+        umgehen. Eine Nummer kann immer nur bei einem aktiven Konto hinterlegt sein. Zu jeder Anfrage merken wir uns den Hash der
+        Nummer, unter der sie gestellt wurde – ihre Bewertung zählt auch nach einem Nummernwechsel weiter für diese Nummer. Anfragen
+        von vor deiner ersten Bestätigung ordnen wir dabei nachträglich der ersten Nummer zu.</p>
 
       <h3>E-Mails</h3>
       <p>Per SMS schicken wir nur den Bestätigungscode für deine Handynummer (10 Minuten gültig; höchstens 3 Codes und 5
@@ -85,8 +87,9 @@ export default function Datenschutz() {
         <li>Offene und künftige Termine werden storniert, die Gegenseite bekommt eine Mail. Vergangene Termine bleiben beim
           Gegenüber als „Gelöschtes Konto“ sichtbar.</li>
         <li>Alle Sitzungen werden beendet; die E-Mail-Adresse kann danach neu registriert werden.</li>
-        <li>Ist eine Handynummer bestätigt, bleiben ihr Hash, die letzten zwei Ziffern und die Dringlichkeitsbewertungen gespeichert
-          (siehe oben – sonst ließe sich eine Sperre durch Löschen umgehen).</li>
+        <li>Ist eine Handynummer bestätigt, bleiben ihr Hash und die Dringlichkeitsbewertungen gespeichert (die letzten zwei Ziffern
+          werden gelöscht) – siehe oben, sonst ließe sich eine Sperre durch Löschen umgehen. Offene Einsprüche enden dabei: Löscht
+          der Kunde sein Konto, bleibt die Bewertung; löscht der Handwerker seines, wird sie zurückgenommen.</li>
       </ul>
 
       <p><a href="/">Zurück zur App</a></p>

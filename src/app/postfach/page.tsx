@@ -1,17 +1,17 @@
 import { notFound } from "next/navigation";
-import { devMailbox, devMailboxEnabled } from "../../mail";
+import { devMailbox, devPostfachEnabled } from "../../mail";
 import { formatLocal } from "../../time";
 
 export const dynamic = "force-dynamic";
 
-/** Test-Postfach: alle Mails der App inkl. klickbarer Login-Links – nur ohne SMTP in der Entwicklung. */
+/** Test-Postfach, nur in der Entwicklung: SMS und – ohne SMTP – alle Mails inkl. klickbarer Login-Links. */
 export default function Postfach() {
-  if (!devMailboxEnabled) notFound();
+  if (!devPostfachEnabled) notFound();
   return (
     <>
       <h2>📬 Test-Postfach</h2>
       <p><a href="/postfach">Aktualisieren</a> · <a href="/">Zur App</a></p>
-      {devMailbox.length === 0 && <p>Noch keine Mails.</p>}
+      {devMailbox.length === 0 && <p>Noch nichts angekommen.</p>}
       {devMailbox.map((m, i) => (
         <article key={i} className="card mail">
           <small>{formatLocal(m.at)} · an {m.to}</small>

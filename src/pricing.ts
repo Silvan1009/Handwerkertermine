@@ -34,7 +34,8 @@ export function parsePricing(input: Record<string, unknown>): Pricing {
     if (DISCOUNT_ONLY.includes(k) && n > 0) throw new UserError(`${KIND_LABELS[k]}: nur Rabatte (negative Werte) erlaubt`);
     const [min, max] = mode === "prozent" ? [-100, 300] : [-5000, 5000];
     if (n < min || n > max) throw new UserError(`${KIND_LABELS[k]}: erlaubt sind ${min} bis +${max} ${mode === "prozent" ? "%" : "€"}`);
-    out[k] = { mode, value: mode === "absolut" ? Math.round(n * 100) : n };
+    const value = mode === "absolut" ? Math.round(n * 100) : n;
+    if (value !== 0) out[k] = { mode, value }; // z. B. 0,001 € ist gerundet nichts
   }
   return out;
 }

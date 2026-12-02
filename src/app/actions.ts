@@ -20,9 +20,12 @@ export async function registerAction(form: FormData) {
 }
 
 export async function logoutAction() {
-  const user = await currentUser();
-  if (user) await endAllSessions(ctx, user.id);
-  await endSession();
+  try {
+    const user = await currentUser();
+    if (user) await endAllSessions(ctx, user.id);
+  } finally {
+    await endSession(); // das Cookie geht auch dann, wenn die Datenbank gerade klemmt
+  }
   back();
 }
 

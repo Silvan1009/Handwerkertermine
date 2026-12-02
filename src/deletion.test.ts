@@ -47,18 +47,18 @@ beforeEach(async () => {
     .returning();
 });
 
-it("anonymisiert das Konto, behält phoneHash/phoneHint, beendet alle Sitzungen", async () => {
+it("anonymisiert das Konto, behält nur den phoneHash, beendet alle Sitzungen", async () => {
   const token = sessionToken(ctx, hw);
   expect(await sessionUser(ctx, token)).toBeTruthy();
   await deleteAccount(ctx, hw, { confirm: "LÖSCHEN" }, NOW);
   expect(await load(hw)).toMatchObject({
     name: "Gelöschtes Konto", email: `geloescht-${hw.id}@invalid`, role: "handwerker", trade: null, plz: null, ort: null,
     pricing: null, maxPerDay: null, notfall: false, deletedAt: NOW,
-    phoneHash: "hash-h", phoneHint: "34", sessionVersion: 1,
+    phoneHash: "hash-h", phoneHint: null, sessionVersion: 1,
   });
   expect(await sessionUser(ctx, token)).toBeUndefined();
   // ein vor der Löschung verschickter Login-Link funktioniert nicht mehr
-  expect(await redeem(ctx, sign("login", { uid: hw.id }, ctx.secret, 60_000))).toBeUndefined();
+  expect(await redeem(ctx, sign("login", { uid: hw.id, v: 1 }, ctx.secret, 60_000))).toBeUndefined();
 });
 
 it("Kunde löscht: offene und künftige Anfragen storniert + Mail, vergangene bleiben; Fotos und Texte weg", async () => {
@@ -127,6 +127,49 @@ it("falsche Bestätigung → Fehler, nichts geändert", async () => {
 it("bereits gelöschtes Konto kann nicht erneut gelöscht werden", async () => {
   await deleteAccount(ctx, kunde, { confirm: "LÖSCHEN" }, NOW);
   await expect(deleteAccount(ctx, (await load(kunde))!, { confirm: "LÖSCHEN" }, NOW)).rejects.toThrow("bereits gelöscht");
+});
+
+it.each(["kunde", "handwerker"])("zweites Löschen mit veralteten Daten ändert nichts mehr (%s)", async (rolle) => {
+  const user = rolle === "kunde" ? kunde : hw;
+  await deleteAccount(ctx, user, { confirm: "LÖSCHEN" }, NOW);
+  const id = await anfrage(hw, "Unverändert");
+  await ctx.db.update(requests).set({ urgencyRating: "schlecht", appeal: "offen", appealReason: "Grund", appealedAt: NOW }).where(eq(requests.id, id));
+  await ctx.db.insert(calendarEntries).values({ craftsmanId: hw.id, kind: "blocker", start: NOW, end: new Date(NOW.getTime() + DAY) });
+  const stand = async () => [await load(user), await req(id), await ctx.db.select().from(images), await ctx.db.select().from(calendarEntries)];
+  const vorher = await stand();
+  await expect(deleteAccount(ctx, user, { confirm: "LÖSCHEN" }, NOW)).rejects.toThrow("bereits gelöscht"); // user.deletedAt ist hier noch null
+  expect(await stand()).toEqual(vorher);
+});
+
+it("gleichzeitiges Löschen: genau eines gewinnt, nur eine Mail", async () => {
+  await anfrage(hw, "Wand streichen");
+  const results = await Promise.allSettled([1, 2].map(() => deleteAccount(ctx, kunde, { confirm: "LÖSCHEN" }, NOW)));
+  expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+  expect(results.find((r) => r.status === "rejected")).toMatchObject({ reason: { message: "Konto ist bereits gelöscht" } });
+  expect(mails).toHaveLength(1);
+  expect(await load(kunde)).toMatchObject({ sessionVersion: 1 });
+});
+
+it("keine Mail an eine Gegenseite, die ihr Konto selbst gelöscht hat", async () => {
+  await anfrage(hw, "Gelöschter Handwerker");
+  await anfrage(hw2, "Aktiver Handwerker");
+  await ctx.db.update(users).set({ deletedAt: new Date(0) }).where(eq(users.id, hw.id));
+  await deleteAccount(ctx, kunde, { confirm: "LÖSCHEN" }, NOW);
+  expect(mails.map((m) => m.to)).toEqual(["z@x.de"]);
+});
+
+it.each([
+  ["Kunde löscht: Einspruch entfällt, die Bewertung bleibt an der Nummer", "kunde", "bestaetigt"],
+  ["Handwerker löscht: niemand kann mehr entscheiden, also zugunsten des Kunden", "handwerker", "zurueckgenommen"],
+] as const)("offener Einspruch – %s", async (_, rolle, erwartet) => {
+  const ids = [];
+  for (const appeal of ["offen", "bestaetigt", "zurueckgenommen", null] as const) {
+    const id = await anfrage(hw, "Dach", new Date(NOW.getTime() - DAY));
+    await ctx.db.update(requests).set({ urgencyRating: "schlecht", ratedAt: NOW, appeal, appealedAt: NOW }).where(eq(requests.id, id));
+    ids.push(id);
+  }
+  await deleteAccount(ctx, rolle === "kunde" ? kunde : hw, { confirm: "LÖSCHEN" }, NOW);
+  expect(await Promise.all(ids.map(async (id) => (await req(id))!.appeal))).toEqual([erwartet, "bestaetigt", "zurueckgenommen", null]);
 });
 
 it("E-Mail-Adresse ist danach frei für eine Neuregistrierung", async () => {

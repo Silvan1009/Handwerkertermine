@@ -30,7 +30,6 @@ export async function TelefonSection({ user, zurueck }: { user: User; zurueck?: 
       {pending && (
         <form action={confirmPhoneAction} aria-label="Code bestätigen">
           {hidden}
-          <input type="hidden" name="token" value={token} />
           <label className="feld">Code aus der SMS an ••{pending.hint} (10 Min. gültig)<input name="code" required inputMode="numeric" maxLength={6} autoComplete="one-time-code" /></label>
           <button className="primary">Nummer bestätigen</button>
         </form>

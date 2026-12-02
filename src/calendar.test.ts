@@ -56,7 +56,7 @@ describe("Berechtigungen", () => {
     const e = await eintrag("blocker", "08:00", "09:00");
     await expect(deleteEntry(ctx, andererHandwerker, e.id)).rejects.toThrow("Nicht erlaubt");
     await expect(deleteEntry(ctx, kunde, e.id)).rejects.toThrow("Nicht erlaubt");
-    await expect(deleteEntry(ctx, handwerker, 999)).rejects.toThrow("Nicht erlaubt");
+    for (const id of [999, NaN, -1, 0, 1.5, 1e300]) await expect(deleteEntry(ctx, handwerker, id)).rejects.toThrow("Nicht erlaubt");
     expect(await ctx.db.select().from(calendarEntries)).toHaveLength(1);
     await deleteEntry(ctx, handwerker, e.id);
     expect(await ctx.db.select().from(calendarEntries)).toHaveLength(0);
@@ -70,6 +70,8 @@ describe("Validierung", () => {
     expect(e.title).toBeNull();
     await expect(eintrag("extern", "09:00", "09:00")).rejects.toThrow("Ende");
     await expect(addEntry(ctx, handwerker, { kind: "extern", start: "bald", end: at("09:00") })).rejects.toThrow("Ungültiges Datum");
+    await expect(addEntry(ctx, handwerker, { kind: "extern", start: "2030-02-31T08:00", end: "2030-03-04T09:00" })).rejects.toThrow("Ungültiges Datum");
+    await expect(addEntry(ctx, handwerker, { kind: "extern", start: "2030-03-31T02:30", end: "2030-03-31T04:00" })).rejects.toThrow("Ungültiges Datum");
     await expect(addEntry(ctx, handwerker, { kind: "urlaub", start: at("08:00"), end: at("09:00") })).rejects.toThrow();
     await expect(eintrag("blocker", "08:00", "09:00", "x".repeat(201))).rejects.toThrow("max. 200");
   });
@@ -80,6 +82,11 @@ describe("Validierung", () => {
     expect(await max()).toBe(3);
     await setMaxPerDay(ctx, handwerker, { maxPerDay: "" });
     expect(await max()).toBeNull();
+    for (const leer of ["  ", null, undefined]) {
+      await setMaxPerDay(ctx, handwerker, { maxPerDay: "4" });
+      await setMaxPerDay(ctx, handwerker, { maxPerDay: leer });
+      expect(await max()).toBeNull();
+    }
     for (const v of ["0", "51", "2.5", "abc", -1]) await expect(setMaxPerDay(ctx, handwerker, { maxPerDay: v })).rejects.toThrow("1 bis 50");
     expect(await max()).toBeNull();
   });
@@ -93,6 +100,11 @@ describe("entrySpan", () => {
   it("mit Uhrzeiten; eine allein reicht nicht, und das Ende muss nach dem Beginn liegen", async () => {
     expect(entrySpan({ day: "2030-01-07", from: "08:00", to: "10:00" })).toEqual({ start: t(at("08:00")), end: t(at("10:00")) });
     expect(entrySpan({ day: "2030-01-07", lastDay: "2030-01-09", from: "08:00", to: "10:00" }).end).toEqual(t("2030-01-09T10:00"));
+    for (const bad of ["2030-02-31", "2030-13-01", "heute", ""]) {
+      expect(() => entrySpan({ day: bad })).toThrow("Ungültiges Datum");
+      expect(() => entrySpan({ day: bad, from: "08:00", to: "10:00" })).toThrow("Ungültiges Datum");
+      if (bad) expect(() => entrySpan({ day: "2030-01-07", lastDay: bad })).toThrow("Ungültiges Datum");
+    }
     expect(() => entrySpan({ day: "2030-01-07", from: "08:00" })).toThrow("von und bis");
     expect(() => entrySpan({ day: "2030-01-07", to: "08:00" })).toThrow("von und bis");
     const rueckwaerts = entrySpan({ day: "2030-01-07", lastDay: "2030-01-05" });

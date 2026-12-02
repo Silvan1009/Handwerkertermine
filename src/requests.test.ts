@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Ctx } from "./context";
 import { users, type Category } from "./db/schema";
 import { eq } from "drizzle-orm";
-import { createRequest, isDone, listRequests, loadImage, rateUrgency, rejectOptions, statusOf, turnOf, type User } from "./requests";
+import {
+  appealRating, cancelRequest, createRequest, decideAppeal, getRequest, isDone, listRequests, loadImage, pickTime, proposeOptions, rateUrgency,
+  rejectOptions, statusOf, turnOf, chooseOption as waehlen, type User,
+} from "./requests";
 import { chooseOption, proposeOption, testCtx, wunsch } from "./test-ctx";
 import { standingOf } from "./urgency";
 
@@ -213,8 +216,62 @@ describe("Gleichzeitige Aktionen bleiben konsistent", () => {
   });
 });
 
+describe("Grenzen", () => {
+  it("abgelehnte dringende Anfragen verbrauchen das Tageslimit nicht", async () => {
+    const senden = (u: Category) => createRequest(ctx, andererKunde, { craftsmanId: handwerker.id, description: "x", ...wunsch(u) });
+    for (let i = 0; i < 10; i++) await expect(senden("notfall")).rejects.toThrow("Handynummer");
+    for (let i = 0; i < 10; i++) await senden("normal");
+    await expect(senden("normal")).rejects.toThrow("Zu viele Versuche");
+  });
+
+  it("ungültige IDs sind ein normaler Fachfehler, kein Datenbankfehler", async () => {
+    const r = await anfrage();
+    for (const id of [NaN, -1, 0, 1.5, 1e300]) {
+      const aufrufe = [
+        () => waehlen(ctx, kunde, id, 1), () => waehlen(ctx, kunde, r.id, id), () => rejectOptions(ctx, kunde, id),
+        () => rateUrgency(ctx, handwerker, id, "gut"), () => appealRating(ctx, kunde, id, "Grund"),
+        () => decideAppeal(ctx, handwerker, id, "bestaetigt"), () => cancelRequest(ctx, kunde, id),
+        () => loadImage(ctx, kunde, id), () => getRequest(ctx, kunde, id),
+      ];
+      for (const f of aufrufe) await expect(f(), `${id}: ${f}`).rejects.toThrow("Nicht erlaubt");
+      await expect(pickTime(ctx, handwerker, { requestId: id, start: new Date(2030, 0, 7, 8), minutes: 60 }, now)).rejects.toThrow();
+      await expect(proposeOption(ctx, handwerker, opt(id, 8), now)).rejects.toThrow();
+    }
+  });
+
+  it("höchstens 200 Vorschläge je Anfrage", async () => {
+    ctx.limit = () => {};
+    const r = await anfrage(); // eine Wunschzeit
+    const tag = (n: number) => ({ kind: "zeitfenster", start: new Date(2030, 0, 2 + n, 8), end: new Date(2030, 0, 2 + n, 12) });
+    const viele = (n: number) => proposeOptions(ctx, kunde, { requestId: r.id, zeiten: Array.from({ length: n }, (_, i) => tag(i)) }, now);
+    for (let i = 0; i < 6; i++) await viele(30);
+    await expect(viele(20)).rejects.toThrow("zu viele Vorschläge"); // 181 + 20
+    expect(await viele(19)).toHaveLength(19);
+    await expect(viele(1)).rejects.toThrow("zu viele Vorschläge");
+  });
+
+  it("höchstens 20 Vorschlags-Mails pro Stunde und Anfrage – andere Anfragen und die Gegenseite sind nicht betroffen", async () => {
+    const [r1, r2] = [await anfrage(), await anfrage()];
+    for (let i = 0; i < 20; i++) await proposeOption(ctx, handwerker, opt(r1.id, 8), now);
+    await expect(proposeOption(ctx, handwerker, opt(r1.id, 8), now)).rejects.toThrow("Zu viele Versuche");
+    await proposeOption(ctx, kunde, opt(r1.id, 8), now);
+    await proposeOption(ctx, handwerker, opt(r2.id, 8), now);
+  });
+
+  it("Karten enthalten von beiden Seiten nur, was sie brauchen – keine Adresse, keine Nummer", async () => {
+    const { id } = await anfrage();
+    for (const u of [kunde, handwerker])
+      for (const r of [(await listRequests(ctx, u))[0], await getRequest(ctx, u, id)]) {
+        expect(Object.keys(r.customer).sort()).toEqual(["id", "name"]);
+        expect(Object.keys(r.craftsman).sort()).toEqual(["deletedAt", "id", "maxPerDay", "name"]);
+      }
+  });
+});
+
 describe("Fotos", () => {
-  const png = (bytes = 10, type = "image/png") => new File([new Uint8Array(bytes)], "foto.png", { type });
+  const bytes = (kopf: string, length = 12) => Uint8Array.from({ length: Math.max(length, kopf.length) }, (_, i) => kopf.charCodeAt(i) || 0);
+  const PNG = "\x89PNG\r\n\x1a\n";
+  const png = (length = 10, type = "image/png") => new File([bytes(PNG, length)], "foto.png", { type });
   const mitFotos = (files: unknown) =>
     createRequest(ctx, kunde, { craftsmanId: handwerker.id, description: "Riss in der Wand", ...wunsch("normal") }, files);
 
@@ -239,6 +296,18 @@ describe("Fotos", () => {
     expect(await listRequests(ctx, kunde)).toHaveLength(0);
   });
 
+  it("der Inhalt entscheidet, nicht der gemeldete Typ – gespeichert wird der erkannte", async () => {
+    const datei = (kopf: string, type = "image/png") => new File([bytes(kopf)], "foto.png", { type });
+    for (const kopf of ["<html><script>", "<svg xmlns=", "", "GIF88a", "RIFF\0\0\0\0WAVE", "\x89PNG", "\xff\xd8"])
+      await expect(mitFotos([datei(PNG), datei(kopf)]), JSON.stringify(kopf)).rejects.toThrow("Nur JPEG");
+    expect(await listRequests(ctx, kunde)).toHaveLength(0);
+
+    await mitFotos(["\xff\xd8\xff\xe0", PNG, "GIF87a", "GIF89a", "RIFF\n\0\0\0WEBP"].map((kopf) => datei(kopf)));
+    const [r] = await listRequests(ctx, handwerker);
+    const typen = await Promise.all(r.images.map(async (i) => (await loadImage(ctx, handwerker, i.id)).mime));
+    expect(typen).toEqual(["image/jpeg", "image/png", "image/gif", "image/gif", "image/webp"]);
+  });
+
   it("ohne Fotos geht es weiterhin", async () => {
     expect((await listRequests(ctx, kunde, 1)).length).toBe(0);
     await mitFotos([]);
@@ -248,11 +317,12 @@ describe("Fotos", () => {
 
 describe("turnOf: wer ist beim Termin am Zug?", () => {
   const KUNDE = 1, HW = 2;
-  const o = (proposedById: number, rejected = false) => ({ proposedById, rejected });
+  const start = new Date(2030, 0, 7, 8), end = new Date(2030, 0, 7, 12);
+  const o = (proposedById: number, rejected = false, kind: "termin" | "zeitfenster" = "termin") => ({ proposedById, rejected, kind, start, end });
   const r = (options: ReturnType<typeof o>[], extra: { cancelledAt?: Date; chosenOptionId?: number } = {}) => ({
-    craftsmanId: HW, cancelledAt: null, chosenOptionId: null, options, ...extra,
+    customerId: KUNDE, craftsmanId: HW, cancelledAt: null, chosenOptionId: null, options, ...extra,
   });
-  const beide = (x: ReturnType<typeof r>) => ({ kunde: turnOf(x, KUNDE), handwerker: turnOf(x, HW) });
+  const beide = (x: ReturnType<typeof r>, at = now) => ({ kunde: turnOf(x, KUNDE, at), handwerker: turnOf(x, HW, at) });
 
   it("niemand, wenn storniert oder bestätigt", () => {
     expect(beide(r([o(HW)], { cancelledAt: now }))).toEqual({ kunde: null, handwerker: null });
@@ -272,12 +342,33 @@ describe("turnOf: wer ist beim Termin am Zug?", () => {
     expect(beide(r([]))).toEqual({ kunde: "gegenseite", handwerker: "du" });
     expect(beide(r([o(HW, true), o(KUNDE, true)]))).toEqual({ kunde: "gegenseite", handwerker: "du" });
   });
+
+  it("ein Vorschlag, dessen Beginn vorbei ist, zählt nicht mehr – der Handwerker ist dran, und der Status sagt es", () => {
+    const kurzVorher = new Date(start.getTime() - 1);
+    for (const kind of ["termin", "zeitfenster"] as const) {
+      const x = r([o(HW, false, kind)]);
+      expect([beide(x, kurzVorher), statusOf(x, kurzVorher)]).toEqual([{ kunde: "du", handwerker: "gegenseite" }, "Vorschläge offen"]);
+      expect([beide(x, start), statusOf(x, start)]).toEqual([{ kunde: "gegenseite", handwerker: "du" }, "Vorschläge abgelaufen – neue nötig"]);
+    }
+    expect(statusOf(r([o(KUNDE)]), start)).toBe("Vorschläge abgelaufen – neue nötig");
+    expect(statusOf(r([o(HW, true)]), start)).toBe("abgelehnt – neuer Vorschlag nötig");
+  });
+
+  it("eine Wunschzeit des Kunden gilt bis zu ihrem Ende: Auch mittendrin kann der Handwerker noch zusagen", () => {
+    const x = r([o(KUNDE, false, "zeitfenster")]);
+    expect(statusOf(x, new Date(end.getTime() - 1))).toBe("Vorschläge offen");
+    expect(statusOf(x, end)).toBe("Vorschläge abgelaufen – neue nötig");
+    for (const at of [start, end]) expect(beide(x, at)).toEqual({ kunde: "gegenseite", handwerker: "du" });
+  });
 });
 
 describe("isDone: erledigte Karten sind eingeklappt, außer es gibt noch etwas zu entscheiden", () => {
   const KUNDE = 1, HW = 2;
   const vorbei = { id: 7, end: now };
-  const r = { craftsmanId: HW, cancelledAt: null, chosenOptionId: 7, urgency: "normal" as const, urgencyRating: null, appeal: null, options: [vorbei] };
+  const r = {
+    craftsmanId: HW, cancelledAt: null, chosenOptionId: 7, urgency: "normal" as const, urgencyRating: null, appeal: null, options: [vorbei],
+    craftsman: { deletedAt: null },
+  };
   it.each<[string, Parameters<typeof isDone>[0], boolean, boolean]>([
     ["Termin vorbei", r, true, true],
     ["Termin läuft noch", { ...r, options: [{ id: 7, end: new Date(now.getTime() + 1) }] }, false, false],
@@ -286,6 +377,7 @@ describe("isDone: erledigte Karten sind eingeklappt, außer es gibt noch etwas z
     ["Notfall noch nicht bewertet", { ...r, urgency: "notfall" }, true, false],
     ["Notfall bewertet", { ...r, urgency: "notfall", urgencyRating: "gut" }, true, true],
     ["Einspruch noch möglich", { ...r, urgencyRating: "schlecht" }, false, true],
+    ["Einspruch nicht mehr möglich: Handwerker gelöscht", { ...r, urgencyRating: "schlecht", craftsman: { deletedAt: now } }, true, true],
     ["Einspruch offen", { ...r, urgencyRating: "schlecht", appeal: "offen" }, false, false],
     ["Einspruch entschieden", { ...r, urgencyRating: "schlecht", appeal: "bestaetigt" }, true, true],
   ])("%s", (_, x, kunde, hw) => {

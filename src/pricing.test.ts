@@ -42,5 +42,7 @@ describe("parsePricing", () => {
   });
   it("0 = keine Regel", () => {
     expect(parsePricing({ notfall_value: "0" })).toEqual({});
+    for (const v of ["0,001", "-0,001"]) expect(parsePricing({ notfall_value: v, notfall_mode: "absolut" })).toEqual({}); // gerundet 0 €
+    expect(parsePricing({ notfall_value: "0,01", notfall_mode: "absolut" })).toEqual({ notfall: { mode: "absolut", value: 1 } });
   });
 });

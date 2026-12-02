@@ -4,26 +4,28 @@ import { z } from "zod";
 import { sign, verify } from "./accounts";
 import type { Ctx } from "./context";
 import type { Db } from "./db";
-import { CATEGORIES, RATINGS, images, options, requests, users } from "./db/schema";
+import { CATEGORIES, RATINGS, calendarEntries, images, options, requests, users } from "./db/schema";
 import { CATEGORY_LABELS, paged } from "./availability";
 import { APPEALABLE, LOCK_HINT, RATING_LABELS, RESTRICTED, appealCutoff, appealDeadline, standingOf, urgencyOf } from "./urgency";
 import { conditionsFor } from "./pricing";
 import { UserError } from "./errors";
-import { DAY } from "./ratelimit";
-import { dayKey, formatLocal, formatRange, parseLocal } from "./time";
+import { validId } from "./ids";
+import { DAY, HOUR } from "./ratelimit";
+import { LocalDate, dayKey, dayRange, formatLocal, formatRange } from "./time";
 import { assertBookable, conflict, loadCalendar, reasonFor } from "./calendar";
 import { DURATIONS, freeStarts, type Duration } from "./slots";
 import { PHONE_REQUIRED } from "./phone";
 
 export type User = typeof users.$inferSelect;
 type Parties = { id: number; customerId: number; craftsmanId: number; customer: User; craftsman: User; description: string };
+type Involved = { customerId: number; craftsmanId: number };
 
 function deny(): never {
   throw new UserError("Nicht erlaubt");
 }
 
 /** Wirft, wenn der User nicht an der Anfrage beteiligt ist. */
-function participant<T extends Parties>(req: T | undefined, user: User): T {
+function participant<T extends Involved>(req: T | undefined, user: User): T {
   if (!req || (req.customerId !== user.id && req.craftsmanId !== user.id)) deny();
   return req;
 }
@@ -34,8 +36,10 @@ function active<T extends { cancelledAt: Date | null }>(req: T): T {
   return req;
 }
 
-const loadRequest = (db: Db, id: number) =>
-  db.query.requests.findFirst({ where: eq(requests.id, id), with: { customer: true, craftsman: true } });
+function loadRequest(db: Db, id: number) {
+  validId(id);
+  return db.query.requests.findFirst({ where: eq(requests.id, id), with: { customer: true, craftsman: true } });
+}
 
 const ANSWER_TTL = 7 * DAY;
 /**
@@ -69,29 +73,39 @@ async function notifyOther(ctx: Ctx, req: Parties, user: User, subject: string, 
   }
 }
 
-export function statusOf(r: { cancelledAt: Date | null; chosenOptionId: number | null; options: { rejected: boolean }[] }) {
+type Proposal = { proposedById: number; rejected: boolean; kind: "termin" | "zeitfenster"; start: Date; end: Date };
+
+/** Gilt dieser Vorschlag noch? In einer Wunschzeit des Kunden kann man bis zu ihrem Ende zusagen, alles andere nur vor Beginn. */
+export const isLive = (o: Proposal, customerId: number, now: Date) =>
+  !o.rejected && (o.kind === "zeitfenster" && o.proposedById === customerId ? o.end : o.start) > now;
+
+export function statusOf(r: { customerId: number; cancelledAt: Date | null; chosenOptionId: number | null; options: Proposal[] }, now = new Date()) {
   if (r.cancelledAt) return "storniert";
   if (r.chosenOptionId) return "bestätigt";
-  if (r.options.some((o) => !o.rejected)) return "Vorschläge offen";
+  if (r.options.some((o) => isLive(o, r.customerId, now))) return "Vorschläge offen";
+  if (r.options.some((o) => !o.rejected)) return "Vorschläge abgelaufen – neue nötig";
   if (r.options.length) return "abgelehnt – neuer Vorschlag nötig";
   return "wartet auf Vorschlag";
 }
 
 /** Wer ist beim Termin am Zug? Annehmen kann nur die Gegenseite; ohne offenen Vorschlag ist der Handwerker dran. */
 export function turnOf(
-  r: { craftsmanId: number; cancelledAt: Date | null; chosenOptionId: number | null; options: { proposedById: number; rejected: boolean }[] },
+  r: Involved & { cancelledAt: Date | null; chosenOptionId: number | null; options: Proposal[] },
   userId: number,
+  now = new Date(),
 ): "du" | "gegenseite" | null {
   if (r.cancelledAt || r.chosenOptionId) return null;
-  const open = r.options.filter((o) => !o.rejected);
+  const open = r.options.filter((o) => isLive(o, r.customerId, now));
   const mine = open.length ? open.some((o) => o.proposedById !== userId) : r.craftsmanId === userId;
   return mine ? "du" : "gegenseite";
 }
 
 /** Dasselbe wie turnOf(…) === "du", aber in SQL – für Sortierung und Zähler (requests.test.ts vergleicht beide). */
-function myTurn(ctx: Ctx, user: User) {
+function myTurn(ctx: Ctx, user: User, now: Date) {
+  const wish = and(eq(options.kind, "zeitfenster"), eq(options.proposedById, requests.customerId))!;
+  const live = and(eq(options.rejected, false), or(and(wish, gt(options.end, now)), and(sql`not (${wish})`, gt(options.start, now))));
   const proposed = (by?: SQL) =>
-    exists(ctx.db.select({ id: options.id }).from(options).where(and(eq(options.requestId, requests.id), eq(options.rejected, false), by)));
+    exists(ctx.db.select({ id: options.id }).from(options).where(and(eq(options.requestId, requests.id), live, by)));
   const turn = user.role === "handwerker" ? or(proposed(ne(options.proposedById, user.id)), sql`not ${proposed()}`) : proposed(ne(options.proposedById, user.id));
   return and(isOpen, turn)!;
 }
@@ -99,10 +113,8 @@ const isOpen = and(isNull(requests.chosenOptionId), isNull(requests.cancelledAt)
 const mine = (user: User) => eq(user.role === "kunde" ? requests.customerId : requests.craftsmanId, user.id);
 
 /** Bei wie vielen Anfragen ist der User am Zug? */
-export const countMyTurn = (ctx: Ctx, user: User) => ctx.db.$count(requests, and(mine(user), myTurn(ctx, user)));
+export const countMyTurn = (ctx: Ctx, user: User, now = new Date()) => ctx.db.$count(requests, and(mine(user), myTurn(ctx, user, now)));
 
-// Formularwerte sind Berliner Ortszeit; Date-Objekte (angetippte Zeiten, Tests) werden direkt übernommen.
-const LocalDate = z.preprocess((v) => (typeof v === "string" ? parseLocal(v) : v), z.date("Ungültiges Datum"));
 const span = { start: LocalDate, end: LocalDate };
 type Span = { start: Date; end: Date };
 const forward = (o: Span) => o.end > o.start;
@@ -138,6 +150,22 @@ const Images = z
   .array(z.file().max(10_000_000, "Bild zu groß (max. 10 MB)").mime(IMAGE_TYPES, "Nur JPEG, PNG, WebP oder GIF"))
   .max(5, "Höchstens 5 Bilder");
 
+const SIGNATURES: [mime: string, pattern: RegExp][] = [
+  ["image/jpeg", /^\xff\xd8\xff/],
+  ["image/png", /^\x89PNG\r\n\x1a\n/],
+  ["image/gif", /^GIF8[79]a/],
+  ["image/webp", /^RIFF[^]{4}WEBP/],
+];
+
+/** Foto samt Typ, wie ihn der Inhalt verrät – dem vom Absender gemeldeten Typ ist nicht zu trauen. */
+async function photo(file: File) {
+  const data = Buffer.from(await file.arrayBuffer());
+  const head = data.toString("latin1", 0, 12);
+  const mime = SIGNATURES.find(([, pattern]) => pattern.test(head))?.[0];
+  if (!mime) throw new UserError("Nur JPEG, PNG, WebP oder GIF");
+  return { mime, data };
+}
+
 /**
  * Anfrage mit Wunschzeiten (`zeiten`) oder als Notfall (= ein Fenster über die nächsten 24 h). Die Dringlichkeit ergibt sich
  * daraus. Wunschzeiten sind Vorschläge des Kunden: Der Handwerker kann darin sofort fest zusagen (pickTime).
@@ -147,7 +175,7 @@ export async function createRequest(ctx: Ctx, user: User, input: unknown, files:
   const { notfall, zeiten, ...data } = RequestInput.parse(input);
   const photos = Images.parse(files);
   if (!notfall && !zeiten.length) throw new UserError("Bitte mindestens eine Zeit antippen");
-  ctx.limit(`request:${user.id}`, 10, DAY); // Anfragen lösen Mails mit Freitext aus → Spam-Bremse
+  const photoRows = await Promise.all(photos.map(photo));
   const craftsman = await ctx.db.query.users.findFirst({
     where: and(eq(users.id, data.craftsmanId), eq(users.role, "handwerker"), isNull(users.deletedAt)),
   });
@@ -157,6 +185,7 @@ export async function createRequest(ctx: Ctx, user: User, input: unknown, files:
   if (RESTRICTED.includes(urgency) && !user.phoneHash) throw new UserError(PHONE_REQUIRED);
   if (RESTRICTED.includes(urgency) && (await standingOf(ctx, user.id)).locked)
     throw new UserError("Wegen zu vieler unpassender Dringlichkeitsangaben sind Notfall- und kurzfristige Anfragen vorübergehend gesperrt");
+  ctx.limit(`request:${user.id}`, 10, DAY); // Anfragen lösen Mails mit Freitext aus → Spam-Bremse
   const windows = (notfall ? [{ start: now, end: new Date(now.getTime() + DAY) }] : zeiten).map((z) => ({ ...z, kind: "zeitfenster" as const }));
   // Beim Notfall entscheidet der Handwerker selbst, ob er etwas frei macht; beim Zusagen wird voll geprüft.
   if (!notfall) {
@@ -167,11 +196,13 @@ export async function createRequest(ctx: Ctx, user: User, input: unknown, files:
     where: and(eq(requests.customerId, user.id), eq(requests.craftsmanId, craftsman.id), isNotNull(requests.chosenOptionId), isNull(requests.cancelledAt)),
   });
   const conditions = conditionsFor(craftsman.pricing ?? {}, { urgency, firstCustomer: !earlier });
-  const photoRows = await Promise.all(photos.map(async (f) => ({ mime: f.type, data: Buffer.from(await f.arrayBuffer()) })));
   // Eine Batch-Anweisung = atomar: nie eine Anfrage ohne ihre Zeiten oder Fotos. Die eben angelegte Anfrage hat die höchste ID.
   const requestId = sql`(select max(${requests.id}) from ${requests})`;
   const [[row]] = await ctx.db.batch([
-    ctx.db.insert(requests).values({ ...data, urgency, conditions, customerId: user.id }).returning(),
+    ctx.db.insert(requests).values({
+      ...data, urgency, conditions, customerId: user.id,
+      customerPhoneHash: sql`(select ${users.phoneHash} from ${users} where ${users.id} = ${user.id})`, // Stand jetzt, nicht der der Sitzung
+    }).returning(),
     ctx.db.insert(options).values(windows.map((w) => ({ ...w, requestId, proposedById: user.id }))),
     ...(photoRows.length ? [ctx.db.insert(images).values(photoRows.map((p) => ({ ...p, requestId })))] : []),
   ]);
@@ -182,6 +213,9 @@ export async function createRequest(ctx: Ctx, user: User, input: unknown, files:
 
 const listTimes = (times: Span[]) =>
   times.toSorted((a, b) => a.start.getTime() - b.start.getTime()).map((t) => `• ${formatRange(t.start, t.end)}`).join("\n");
+
+/** So viele Vorschläge sammelt eine Anfrage höchstens (genug für mehrere Runden). */
+const MAX_PROPOSALS = 200;
 
 const ProposalInput = z.object({
   requestId: z.coerce.number().int(),
@@ -226,6 +260,9 @@ export async function proposeOptions(ctx: Ctx, user: User, input: unknown, now =
   if (req.chosenOptionId) throw new UserError("Anfrage ist bereits bestätigt");
   if (user.id === req.craftsmanId && zeiten.length > 6) throw new UserError("Höchstens 6 Zeiten");
   await assertOffer(ctx, req.craftsmanId, user, zeiten, now);
+  if ((await ctx.db.$count(options, eq(options.requestId, req.id))) + zeiten.length > MAX_PROPOSALS)
+    throw new UserError("Zu dieser Anfrage gibt es schon zu viele Vorschläge – bitte stellt eine neue");
+  ctx.limit(`propose:${user.id}:${req.id}`, 20, HOUR); // jeder Vorschlag löst eine Mail aus
   const stillOpen = and(eq(requests.id, req.id), isOpen)!;
   const [, ...inserted] = await ctx.db.batch([
     ctx.db
@@ -261,6 +298,23 @@ function confirmation(ctx: Ctx, req: Loaded, slot: Span, basisId: number) {
     .from(other)
     .innerJoin(chosen, eq(chosen.id, other.chosenOptionId))
     .where(and(confirmed, eq(other.craftsmanId, req.craftsmanId), lt(chosen.start, slot.end), gt(chosen.end, slot.start)));
+  // überschneidender Blocker oder externer Termin im Kalender – auch einer, der eben erst dazugekommen ist
+  const entries = (...where: SQL[]) =>
+    ctx.db.select({ n: sql`count(*)` }).from(calendarEntries).where(and(eq(calendarEntries.craftsmanId, req.craftsmanId), ...where));
+  const entryClash = ctx.db.select({ id: calendarEntries.id }).from(calendarEntries).where(
+    and(eq(calendarEntries.craftsmanId, req.craftsmanId), lt(calendarEntries.start, slot.end), gt(calendarEntries.end, slot.start)),
+  );
+  // Termine pro Tag (App + extern, die an diesem Tag beginnen) – dieselbe Regel wie conflict()
+  const [from, to] = dayRange(dayKey(slot.start));
+  const booked = ctx.db
+    .select({ n: sql`count(*)` })
+    .from(other)
+    .innerJoin(chosen, eq(chosen.id, other.chosenOptionId))
+    .where(and(confirmed, eq(other.craftsmanId, req.craftsmanId), gte(chosen.start, from), lt(chosen.start, to)));
+  const external = entries(eq(calendarEntries.kind, "extern"), gte(calendarEntries.start, from), lt(calendarEntries.start, to));
+  const room = ctx.db.select({ id: users.id }).from(users).where(
+    and(eq(users.id, req.craftsmanId), or(isNull(users.maxPerDay), sql`(${booked}) + (${external}) < ${users.maxPerDay}`)),
+  );
   // anderer bestätigter Auftrag desselben Kunden beim Handwerker → kein Erstkundenrabatt (auch bei parallelen Anfragen nur einmal)
   const repeat = ctx.db
     .select({ id: other.id })
@@ -268,7 +322,7 @@ function confirmation(ctx: Ctx, req: Loaded, slot: Span, basisId: number) {
     .where(and(confirmed, eq(other.customerId, req.customerId), eq(other.craftsmanId, req.craftsmanId)));
   const withoutFirst = JSON.stringify(req.conditions.filter((c) => c.kind !== "erstkunde"));
   return {
-    where: and(eq(requests.id, req.id), isOpen, exists(stillOpen), notExists(clash))!,
+    where: and(eq(requests.id, req.id), isOpen, exists(stillOpen), notExists(clash), notExists(entryClash), exists(room))!,
     conditions: sql`CASE WHEN ${exists(repeat)} THEN ${withoutFirst} ELSE ${requests.conditions} END`,
   };
 }
@@ -285,6 +339,8 @@ async function confirmed<T>(ctx: Ctx, req: Loaded, user: User, slot: Span, row: 
 
 /** Vorschlag der Gegenseite annehmen. `requestId` muss passen – daran hängt, was ein Antwort-Link darf. */
 export async function chooseOption(ctx: Ctx, user: User, requestId: number, optionId: number, now = new Date()) {
+  validId(requestId);
+  validId(optionId);
   const opt = await ctx.db.query.options.findFirst({ where: and(eq(options.id, optionId), eq(options.requestId, requestId)) });
   if (!opt) deny();
   const req = active(participant(await loadRequest(ctx.db, requestId), user));
@@ -347,8 +403,8 @@ export async function rejectOptions(ctx: Ctx, user: User, requestId: number) {
         eq(options.requestId, req.id),
         ne(options.proposedById, user.id),
         eq(options.rejected, false),
-        // atomar: nicht ablehnen, falls inzwischen bestätigt wurde
-        notExists(ctx.db.select().from(requests).where(and(eq(requests.id, req.id), isNotNull(requests.chosenOptionId)))),
+        // atomar: nicht ablehnen, falls inzwischen bestätigt oder storniert wurde
+        exists(ctx.db.select({ id: requests.id }).from(requests).where(and(eq(requests.id, req.id), isOpen))),
       ),
     )
     .returning();
@@ -383,6 +439,7 @@ export async function appealRating(ctx: Ctx, user: User, requestId: number, reas
   if (req.customerId !== user.id) deny();
   if (!req.urgencyRating || !APPEALABLE.includes(req.urgencyRating))
     throw new UserError("Einspruch nur gegen eine Bewertung als übertrieben möglich");
+  if (req.craftsman.deletedAt) throw new UserError("Einspruch nicht mehr möglich – das Handwerkerkonto wurde gelöscht");
   const [row] = await ctx.db
     .update(requests)
     .set({ appeal: "offen", appealReason: text, appealedAt: now })
@@ -467,7 +524,8 @@ export function canCancel(
  * hebt die Sperre auf). Erledigte Karten sind eingeklappt.
  */
 export function isDone(
-  r: Pick<typeof requests.$inferSelect, "cancelledAt" | "chosenOptionId" | "craftsmanId" | "urgency" | "urgencyRating" | "appeal"> & { options: { id: number; end: Date }[] },
+  r: Pick<typeof requests.$inferSelect, "cancelledAt" | "chosenOptionId" | "craftsmanId" | "urgency" | "urgencyRating" | "appeal"> &
+    { options: { id: number; end: Date }[]; craftsman: { deletedAt: Date | null } },
   userId: number,
   now = new Date(),
   locked = false,
@@ -477,7 +535,7 @@ export function isDone(
   if (r.appeal === "offen") return false;
   return userId === r.craftsmanId
     ? !((locked || RESTRICTED.includes(r.urgency)) && !r.urgencyRating)
-    : !(r.urgencyRating && APPEALABLE.includes(r.urgencyRating) && !r.appeal);
+    : !(r.urgencyRating && APPEALABLE.includes(r.urgencyRating) && !r.appeal && !r.craftsman.deletedAt);
 }
 
 /** Kunde storniert seine Anfrage (bzw. zieht sie zurück) – Mail an den Handwerker. */
@@ -506,25 +564,29 @@ export async function cancelRequest(ctx: Ctx, user: User, requestId: number, now
 
 /** Ein Foto – nur für Kunde und Handwerker der Anfrage. Mit `requestId` (Antwort-Link) nur aus dieser Anfrage. */
 export async function loadImage(ctx: Ctx, user: User, id: number, requestId?: number) {
+  validId(id);
   const img = await ctx.db.query.images.findFirst({ where: eq(images.id, id), with: { request: true } });
   if (!img || (img.request.customerId !== user.id && img.request.craftsmanId !== user.id)) deny();
   if (requestId !== undefined && img.requestId !== requestId) deny();
   return img;
 }
 
-// Alles, was eine Anfragekarte zeigt
+// Alles, was eine Anfragekarte zeigt – von den beiden Seiten nichts Persönliches darüber hinaus
 const card = {
-  customer: true, craftsman: true, options: { orderBy: options.start }, images: { columns: { id: true } },
+  customer: { columns: { id: true, name: true } },
+  craftsman: { columns: { id: true, name: true, deletedAt: true, maxPerDay: true } },
+  options: { orderBy: options.start },
+  images: { columns: { id: true } },
 } as const;
 
 /** Anfragen des Users – Seite `page` (ab 1) zu je PAGE_SIZE; `.more` = es gibt eine nächste Seite.
  *  Zuerst die, bei denen er am Zug ist, dann die übrigen offenen, dann der Rest; jeweils neueste zuerst. */
-export function listRequests(ctx: Ctx, user: User, page = 1) {
+export function listRequests(ctx: Ctx, user: User, page = 1, now = new Date()) {
   return paged(page, (limit, offset) =>
     ctx.db.query.requests.findMany({
       where: mine(user),
       with: card,
-      orderBy: [desc(myTurn(ctx, user)), desc(isOpen), desc(requests.id)],
+      orderBy: [desc(myTurn(ctx, user, now)), desc(isOpen), desc(requests.id)],
       limit,
       offset,
     }),
@@ -534,5 +596,6 @@ export type RequestCard = Awaited<ReturnType<typeof listRequests>>[number];
 
 /** Eine Anfrage, wie listRequests sie liefert – nur für Beteiligte. */
 export async function getRequest(ctx: Ctx, user: User, id: number): Promise<RequestCard> {
+  validId(id);
   return participant(await ctx.db.query.requests.findFirst({ where: eq(requests.id, id), with: card }), user);
 }

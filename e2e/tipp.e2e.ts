@@ -279,6 +279,7 @@ test("ein Feld für Anmelden und Registrieren; ein alter Registrierungslink meld
   for (const link of [registrieren, await anfordern()]) {
     await page.context().clearCookies();
     await page.goto(link);
+    await page.getByRole("button", { name: "Jetzt anmelden" }).click(); // das Öffnen allein meldet nicht an
     await expect(page.getByText("Angemeldet als Feld Kundin")).toBeVisible();
   }
   await page.context().clearCookies();
@@ -303,6 +304,32 @@ test("ein Foto, das vor dem Laden von React ausgewählt wurde, wird trotzdem ver
   weiter();
   const typ = () => kunde.locator("[name=images]").evaluate((i: HTMLInputElement) => i.files?.[0]?.type);
   await expect.poll(typ, { timeout: 15_000 }).toBe("image/jpeg");
+});
+
+test("zu viele oder durchsichtige Fotos: höchstens 5, mit Hinweis, auf Weiß verkleinert", async ({ browser }) => {
+  const id = unique(), trade = `Viele${id}`;
+  await registerAndLogin(browser, { name: "Viele HW", role: "handwerker", trade }, errors);
+  const kunde = await registerAndLogin(browser, { name: "Viele Kundin", role: "kunde" }, errors);
+  const form = await anfrageFormular(kunde, trade, "Viele HW");
+  const leer = await kunde.evaluate(async () => {
+    const blob = await new OffscreenCanvas(4, 4).convertToBlob({ type: "image/png" }); // vollständig durchsichtig – ohne getContext schlüge das fehl
+    return Array.from(new Uint8Array(await blob.arrayBuffer()));
+  }).catch(() => null);
+  const png = leer ? Buffer.from(leer) : Buffer.from(await kunde.evaluate(() => {
+    const c = document.createElement("canvas");
+    c.width = c.height = 4;
+    return c.toDataURL("image/png").split(",")[1];
+  }), "base64");
+  const input = kunde.locator("[name=images]");
+  await input.setInputFiles(Array.from({ length: 6 }, (_, i) => ({ name: `f${i}.png`, mimeType: "image/png", buffer: png })));
+  await expect(form.getByText("Nur die ersten 5 Fotos wurden übernommen.")).toBeVisible();
+  expect(await input.evaluate((i: HTMLInputElement) => i.files!.length)).toBe(5);
+  const pixel = await input.evaluate(async (i: HTMLInputElement) => {
+    const g = new OffscreenCanvas(4, 4).getContext("2d")!;
+    g.drawImage(await createImageBitmap(i.files![0]), 0, 0);
+    return Array.from(g.getImageData(1, 1, 1, 1).data);
+  });
+  expect(pixel).toEqual([255, 255, 255, 255]); // nicht schwarz
 });
 
 test("eigene Zeit am Wochenende: wird angefragt und mit einem Tipp zugesagt", async ({ browser }) => {

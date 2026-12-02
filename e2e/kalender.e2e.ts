@@ -1,20 +1,10 @@
-import { expect, test, type Browser, type Page } from "@playwright/test";
-import { sign } from "../src/accounts";
-import { folgen } from "./helpers";
+import { expect, test, type Page } from "@playwright/test";
+import { folgen, loginAs } from "./helpers";
 
 // Kalender von Weber Malerbetrieb (4) im März 2030 – kollidiert nicht mit flow.e2e.ts (nutzt 1 und 2).
 const browserErrors: string[] = [];
 test.beforeEach(() => void (browserErrors.length = 0));
 test.afterEach(() => expect(browserErrors).toEqual([]));
-
-async function loginAs(browser: Browser, uid: number) {
-  const page = await (await browser.newContext()).newPage();
-  page.on("pageerror", (e) => browserErrors.push(e.message));
-  page.on("console", (m) => m.type() === "error" && browserErrors.push(m.text()));
-  await page.goto(`/login?token=${sign("login", { uid }, "e2e-secret", 60_000)}`);
-  await expect(page.getByText("Angemeldet als")).toBeVisible();
-  return page;
-}
 
 const WEBER = 4;
 const form = (page: Page, name: string) => page.getByRole("form", { name });
@@ -43,7 +33,7 @@ async function eintrag(page: Page, tag: string, o: { kind: string; von?: string;
 const extern = (page: Page, tag: string, von: string, bis: string, titel: string) => eintrag(page, tag, { kind: "extern", von, bis, titel });
 
 test("Kalender öffnen über die Startseite", async ({ browser }) => {
-  const hw = await loginAs(browser, WEBER);
+  const hw = await loginAs(browser, WEBER, browserErrors);
   await folgen(hw.getByRole("link", { name: "📅 Kalender" }));
   await expect(hw.getByRole("heading", { name: "📅 Kalender" })).toBeVisible();
   await expect(hw.locator("[data-tag]").first()).toBeVisible(); // Monatsraster
@@ -56,7 +46,7 @@ test("Kalender öffnen über die Startseite", async ({ browser }) => {
 });
 
 test("Blocker: mit einem Tipp ganzer Tag oder Vormittag, dazu eigene Stunden und Urlaub über mehrere Tage", async ({ browser }) => {
-  const hw = await loginAs(browser, WEBER);
+  const hw = await loginAs(browser, WEBER, browserErrors);
 
   await blockieren(hw, "2030-03-11", "Ganzer Tag");
   for (const b of await form(hw, "Blockieren").getByRole("button").all()) await expect(b).toBeDisabled(); // schon blockiert
@@ -87,7 +77,7 @@ test("Blocker: mit einem Tipp ganzer Tag oder Vormittag, dazu eigene Stunden und
 });
 
 test("Externer Termin anlegen und Termine pro Tag setzen", async ({ browser }) => {
-  const hw = await loginAs(browser, WEBER);
+  const hw = await loginAs(browser, WEBER, browserErrors);
 
   await extern(hw, "2030-03-14", "09:00", "11:00", "Frau Meier (telefonisch)");
   await expect(hw.getByText("✅ Externer Termin eingetragen")).toBeVisible();
@@ -118,9 +108,13 @@ test("Externer Termin anlegen und Termine pro Tag setzen", async ({ browser }) =
 });
 
 test("Eintrag löschen", async ({ browser }) => {
-  const hw = await loginAs(browser, WEBER);
+  const hw = await loginAs(browser, WEBER, browserErrors);
   await extern(hw, "2030-03-20", "10:00", "11:00", "Wegwerftermin");
   await expect(entries(hw)).toHaveCount(1);
+  await hw.goto("/kalender?monat=2030-07&tag=2030-03-20"); // Tag außerhalb des gezeigten Monats
+  await expect(hw.getByRole("heading", { name: "Mittwoch, 20.03.2030" })).toBeVisible();
+  await expect(entries(hw)).toContainText("Wegwerftermin");
+  await hw.goto("/kalender?tag=2030-03-20");
   await entries(hw).first().getByRole("button", { name: "Löschen" }).click();
   await expect(hw.getByText("✅ Eintrag gelöscht")).toBeVisible();
   await expect(entries(hw)).toHaveCount(0);
@@ -129,7 +123,7 @@ test("Eintrag löschen", async ({ browser }) => {
 });
 
 test("Kunden und Abgemeldete werden vom Kalender weggeleitet", async ({ browser }) => {
-  const kunde = await loginAs(browser, 1);
+  const kunde = await loginAs(browser, 1, browserErrors);
   await expect(kunde.getByRole("link", { name: "📅 Kalender" })).toHaveCount(0);
   await kunde.goto("/kalender");
   await expect(kunde).toHaveURL(/localhost:3200\/$/);

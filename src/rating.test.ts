@@ -1,3 +1,4 @@
+import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Ctx } from "./context";
 import { users, type Category } from "./db/schema";
@@ -111,5 +112,12 @@ describe("Einspruch", () => {
     await decideAppeal(ctx, handwerker, r.id, "zurueckgenommen");
     await expect(decideAppeal(ctx, handwerker, r.id, "bestaetigt")).rejects.toThrow("Kein offener Einspruch");
     await expect(appealRating(ctx, kunde, r.id, "Nochmal")).rejects.toThrow("bereits eingelegt");
+  });
+
+  it("gegen ein gelöschtes Handwerkerkonto nicht mehr möglich – niemand könnte entscheiden", async () => {
+    const r = await bewertet("schlecht");
+    await ctx.db.update(users).set({ deletedAt: new Date() }).where(eq(users.id, handwerker.id));
+    await expect(appealRating(ctx, kunde, r.id, "War dringend")).rejects.toThrow("Handwerkerkonto wurde gelöscht");
+    expect((await standingOf(ctx, kunde.id)).ratings).toEqual(["schlecht"]);
   });
 });

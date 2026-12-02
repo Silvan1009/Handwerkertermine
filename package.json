@@ -6,10 +6,11 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "vitest",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "e2e": "playwright test",
     "db:reset": "node -e \"fs.rmSync('drizzle',{recursive:true,force:true})\" && drizzle-kit generate && npm run db:setup",
-    "db:setup": "node -e \"fs.rmSync('local.db',{force:true})\" && drizzle-kit migrate && tsx src/db/seed.ts"
+    "db:setup": "node -e \"for (const f of ['','-wal','-shm']) fs.rmSync('local.db'+f,{force:true})\" && drizzle-kit migrate && tsx src/db/seed.ts"
   },
   "dependencies": {
     "@libsql/client": "^0.18.0",

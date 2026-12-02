@@ -64,7 +64,7 @@ Das Postfach zeigt die letzten 50 Mails und leert sich bei jedem Neustart der Ap
 | `src/errors.ts` | `UserError` = Fehler, deren Text der Nutzer sehen darf. Alles andere wird nur geloggt. |
 | `src/time.ts` | Termine sind immer Europe/Berlin – unabhängig von der Zeitzone des Servers. |
 | `src/ratelimit.ts` | Spam-Bremse (In-Memory, pro Instanz). |
-| `src/auth.ts` / `src/app/login/route.ts` | Session-Cookie und Link-Einlösung – die einzigen Stellen mit Next-spezifischem Auth-Code. |
+| `src/auth.ts` / `src/app/login/` | Session-Cookie und Bestätigungsseite für Login-Links – die einzigen Stellen mit Next-spezifischem Auth-Code. |
 | `src/*.test.ts` | Tests gegen echte In-Memory-SQLite + Mail-Postfach (`src/test-ctx.ts`) – keine Mocks. |
 | `e2e/*.e2e.ts` | Browser-Tests (parallel); scheitern auch bei Fehlern in der Browser-Konsole. Neue Tests legen über `registerAndLogin` (`e2e/helpers.ts`) eigene Nutzer an, statt Seed-Nutzer zu verändern; `anfragen` stellt eine Anfrage, `eigeneZeit` schlägt feste Daten vor. |
 | `src/app/image-picker.tsx` | Einzige Client-Komponente: verkleinert Fotos vor dem Upload im Browser auf max. 1600 px. |
@@ -96,11 +96,19 @@ Designentscheidungen:
   gehen); geprüft wird bei jedem Aufruf, ob das Konto besteht und beteiligt ist. Wer die Mail weiterleitet, gibt diese Rechte weiter.
   Die Seite sendet `Referrer-Policy: same-origin` – mit `no-referrer` lehnt Next Formulare ohne JavaScript ab (`Origin: null`).
 - **Login-Links** sind 15 Min. gültig und bis dahin mehrfach nutzbar – damit machen Link-Vorschauen von Mailprogrammen sie nicht kaputt.
+  Das Öffnen meldet noch niemanden an, erst der Knopf auf `/login` (Mail-Scanner, untergeschobene Links).
 - **Ein Feld für Anmelden und Registrieren:** Die Antwort im Browser ist immer gleich. Unbekannte Adressen bekommen einen Link zu
   `/willkommen` (1 Stunde gültig); das Konto entsteht erst beim Absenden, die Adresse stammt nur aus dem Link.
-- **Abmelden** beendet alle Sitzungen des Users (auch auf anderen Geräten oder mit gestohlenem Cookie).
+- **Abmelden** beendet alle Sitzungen des Users (auch auf anderen Geräten oder mit gestohlenem Cookie) und entwertet vorher
+  verschickte Login- und Registrierungslinks.
 - **Statusmeldungen** in der URL sind signiert – manipulierte `?flash=`-Links zeigen nichts an.
-- **Limits:** 5 Login-/Registrierungslinks pro Adresse und Stunde, 10 Anfragen pro Kunde und Tag.
+- **Limits:** 5 Login-/Registrierungslinks pro Adresse und Stunde, 10 Anfragen pro Kunde und Tag, 20 Vorschlags-Mails pro Anfrage,
+  Absender und Stunde, höchstens 200 Vorschläge je Anfrage.
+- **Abgelaufene Vorschläge** zählen nicht mehr: Termine und eigene Zeitfenster des Handwerkers ab ihrem Beginn, Wunschzeiten des
+  Kunden ab ihrem Ende.
+- **Fotos** zählen nach ihrem Inhalt (Dateikennung), nicht nach dem gemeldeten Typ.
+- **Produktion** verlangt `AUTH_SECRET` und `PHONE_SECRET` (je mindestens 32 Zeichen) und `SMTP_URL`. Fehlt etwas, meldet der
+  Server das beim Start und beantwortet jede Anfrage mit einem Fehler.
 - **Mailfehler** werden geloggt, kippen aber keine bereits gespeicherte Aktion.
 
 ### Dringlichkeits-Scoring

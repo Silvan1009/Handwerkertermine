@@ -1,6 +1,6 @@
-import { and, desc, eq, inArray, isNotNull, isNull, lte, or, type SQL } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, lte, or, type SQL } from "drizzle-orm";
 import type { Ctx } from "./context";
-import { alias } from "drizzle-orm/sqlite-core";
+import { alias, union } from "drizzle-orm/sqlite-core";
 import { requests, users, type Category, type Rating } from "./db/schema";
 import { DAY } from "./ratelimit";
 import { dayKey, daysBetween } from "./time";
@@ -68,30 +68,31 @@ export function ratingCounts(now: Date): SQL {
   )!;
 }
 
-/** NAHTSTELLE (Agent telefon): Bewertungsstand je Kunde. Welche Bewertungen zählen, entscheidet ausschließlich ratingCounts(now). */
-export async function standingsOf(ctx: Ctx, customerIds: number[], now = new Date()) {
-  // Bewertungen zählen pro Person: alle Konten mit derselben bestätigten Nummer (auch gelöschte) – eine Sperre lässt sich
-  // nicht mit einem neuen Konto umgehen. Konten ohne Nummer zählen für sich. Eine Abfrage für alle Kunden.
+/**
+ * Gezählte Bewertungen je Kunde. Sie zählen pro Person: eigenes Konto, alle Konten mit derselben bestätigten Nummer (auch
+ * gelöschte) und alle Anfragen, die unter ihr gestellt wurden – eine Sperre lässt sich weder mit einem neuen Konto noch
+ * durch einen Nummernwechsel umgehen. Konten ohne Nummer zählen für sich. Drei Abfragen, vereinigt (jede nutzt einen Index;
+ * ein gemeinsames ODER durchsuchte alle Anfragen); UNION zählt jede Anfrage je Kunde nur einmal.
+ */
+export function ratingRows(ctx: Ctx, customerIds: number[], now: Date) {
   const me = alias(users, "me");
   const author = alias(users, "author");
-  const rows = customerIds.length
-    ? await ctx.db
-        .select({ customerId: me.id, rating: requests.urgencyRating })
-        .from(requests)
-        .innerJoin(author, eq(author.id, requests.customerId))
-        .innerJoin(me, or(eq(me.id, author.id), eq(me.phoneHash, author.phoneHash)))
-        .where(
-          and(
-            inArray(me.id, customerIds),
-            isNotNull(requests.urgencyRating),
-            ratingCounts(now),
-          ),
-        )
-        .orderBy(desc(requests.ratedAt), desc(requests.id))
-    : [];
+  const columns = { customerId: me.id, requestId: requests.id, rating: requests.urgencyRating, ratedAt: requests.ratedAt };
+  const counted = and(inArray(me.id, customerIds), isNotNull(requests.urgencyRating), ratingCounts(now));
+  return union(
+    ctx.db.select(columns).from(me).innerJoin(requests, eq(requests.customerId, me.id)).where(counted),
+    ctx.db.select(columns).from(me).innerJoin(author, eq(author.phoneHash, me.phoneHash)).innerJoin(requests, eq(requests.customerId, author.id)).where(counted),
+    ctx.db.select(columns).from(me).innerJoin(requests, eq(requests.customerPhoneHash, me.phoneHash)).where(counted),
+  );
+}
+
+/** NAHTSTELLE (Agent telefon): Bewertungsstand je Kunde. Welche Bewertungen zählen, entscheidet ausschließlich ratingCounts(now). */
+export async function standingsOf(ctx: Ctx, customerIds: number[], now = new Date()) {
+  const rows = customerIds.length ? await ratingRows(ctx, customerIds, now) : [];
+  rows.sort((a, b) => (b.ratedAt?.getTime() ?? 0) - (a.ratedAt?.getTime() ?? 0) || b.requestId - a.requestId); // neueste zuerst
   return new Map(
     customerIds.map((id) => {
-      const ratings = rows.filter((r) => r.customerId === id).map((r) => r.rating!);
+      const ratings = rows.filter((r) => r.customerId === id).slice(0, WINDOW).map((r) => r.rating!);
       return [id, { ratings, ...scoreOf(ratings) }] as const;
     }),
   );

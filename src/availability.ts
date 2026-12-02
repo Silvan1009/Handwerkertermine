@@ -47,7 +47,12 @@ export async function findCraftsmen(ctx: Ctx, { notfall, trade, place }: Search 
     t ? like(users.trade, `%${escape(t)}%`) : undefined,
     p ? or(like(users.plz, `${escape(p)}%`), like(users.ort, `%${escape(p)}%`)) : undefined,
   );
-  const found = await ctx.db.select().from(users).where(where).orderBy(users.name, users.id);
+  const { id, name, trade: gewerk, plz, ort, notfall: nimmtNotfaelle, maxPerDay } = users; // nichts Persönliches laden
+  const found = await ctx.db
+    .select({ id, name, trade: gewerk, plz, ort, notfall: nimmtNotfaelle, maxPerDay })
+    .from(users)
+    .where(where)
+    .orderBy(users.name, users.id);
   // shortcut: „frei ab“ wird für alle Treffer im Speicher berechnet und sortiert – reicht für wenige Tausend Treffer je Suche
   const calendars = await upcoming(ctx, found, now);
   const halves = halfDays(now);

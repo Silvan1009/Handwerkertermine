@@ -1,6 +1,6 @@
 import type { Flash as Meldung } from "../accounts";
 import { RATINGS } from "../db/schema";
-import { devMailboxEnabled } from "../mail";
+import { devPostfachEnabled } from "../mail";
 import type { User } from "../requests";
 import { formatDay } from "../time";
 import { PART_LABELS, type Half } from "../slots";
@@ -38,7 +38,7 @@ export const Flash = ({ f, ok = "✅" }: { f: Meldung | null; ok?: string }) =>
   );
 
 export const DevMailboxLink = () =>
-  devMailboxEnabled && <p><a href="/postfach">📬 Test-Postfach öffnen</a> (Login-Links & Benachrichtigungen)</p>;
+  devPostfachEnabled && <p><a href="/postfach">📬 Test-Postfach öffnen</a> (Login-Links & Benachrichtigungen)</p>;
 
 /** Ein Feld für Anmelden und Registrieren. */
 export const LoginForm = () => (

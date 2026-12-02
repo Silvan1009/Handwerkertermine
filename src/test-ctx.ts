@@ -17,6 +17,7 @@ export async function testCtx() {
     db,
     appUrl: "http://app",
     secret: "test",
+    phoneSecret: "test-phone",
     limit: createLimiter(),
     send: async (to, subject, text) => void mails.push({ to, subject, text }),
     sms: async (to, text) => void sms.push({ to, text }),

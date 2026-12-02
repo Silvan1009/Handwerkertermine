@@ -1,4 +1,5 @@
 import { expect, type Browser, type Locator, type Page } from "@playwright/test";
+import { sign } from "../src/accounts";
 
 /** Sammelt Browser-Fehler einer Seite (Hydration, Konsole) – im Test am Ende `expect(errors).toEqual([])`. */
 export function trackErrors(page: Page, errors: string[]) {
@@ -14,6 +15,17 @@ export async function folgen(link: Locator) {
   const geladen = link.page().waitForEvent("load");
   await link.click();
   await geladen;
+}
+
+/** Meldet einen Seed-Nutzer an: signierter Login-Link (wie aus der Mail) und der Knopf auf der Bestätigungsseite.
+ *  Seed-Nutzer nie abmelden – das entwertet die Links für alle parallel laufenden Tests. */
+export async function loginAs(browser: Browser, uid: number, errors: string[]) {
+  const page = await (await browser.newContext()).newPage();
+  trackErrors(page, errors);
+  await page.goto(`/login?token=${sign("login", { uid, v: 0 }, "e2e-secret", 60_000)}`);
+  await page.getByRole("button", { name: "Jetzt anmelden" }).click();
+  await expect(page.getByText("Angemeldet als")).toBeVisible();
+  return page;
 }
 
 /** Bestätigt eine zufällige Handynummer über /profil und den SMS-Code aus dem Test-Postfach. */

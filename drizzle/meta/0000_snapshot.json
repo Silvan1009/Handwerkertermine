@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "e469a9a7-db7f-4012-8315-90c901eb46db",
+  "id": "616aabb2-cfa6-41fc-b7a7-83035ef33915",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "tables": {
     "calendar_entries": {
@@ -77,7 +77,12 @@
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
-      "checkConstraints": {}
+      "checkConstraints": {
+        "calendar_end_after_start": {
+          "name": "calendar_end_after_start",
+          "value": "\"calendar_entries\".\"end\" > \"calendar_entries\".\"start\""
+        }
+      }
     },
     "images": {
       "name": "images",
@@ -232,7 +237,12 @@
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
-      "checkConstraints": {}
+      "checkConstraints": {
+        "options_end_after_start": {
+          "name": "options_end_after_start",
+          "value": "\"options\".\"end\" > \"options\".\"start\""
+        }
+      }
     },
     "requests": {
       "name": "requests",
@@ -256,6 +266,13 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": true,
+          "autoincrement": false
+        },
+        "customerPhoneHash": {
+          "name": "customerPhoneHash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
           "autoincrement": false
         },
         "description": {
@@ -348,6 +365,20 @@
           "name": "requests_craftsman",
           "columns": [
             "craftsmanId"
+          ],
+          "isUnique": false
+        },
+        "requests_chosen": {
+          "name": "requests_chosen",
+          "columns": [
+            "chosenOptionId"
+          ],
+          "isUnique": false
+        },
+        "requests_phone": {
+          "name": "requests_phone",
+          "columns": [
+            "customerPhoneHash"
           ],
           "isUnique": false
         }
@@ -503,12 +534,32 @@
           ],
           "isUnique": true,
           "where": "\"users\".\"deletedAt\" is null"
+        },
+        "users_phone": {
+          "name": "users_phone",
+          "columns": [
+            "phoneHash"
+          ],
+          "isUnique": false
+        },
+        "users_role": {
+          "name": "users_role",
+          "columns": [
+            "role",
+            "deletedAt"
+          ],
+          "isUnique": false
         }
       },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
-      "checkConstraints": {}
+      "checkConstraints": {
+        "users_max_per_day": {
+          "name": "users_max_per_day",
+          "value": "\"users\".\"maxPerDay\" is null or \"users\".\"maxPerDay\" between 1 and 50"
+        }
+      }
     }
   },
   "views": {},

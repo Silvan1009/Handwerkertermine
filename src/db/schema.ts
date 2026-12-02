@@ -1,5 +1,5 @@
 import { relations, sql } from "drizzle-orm";
-import { blob, index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { blob, check, index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import type { Condition, Pricing } from "../pricing";
 
 export const CATEGORIES = ["notfall", "kurzfristig", "normal", "spaet"] as const;
@@ -29,8 +29,12 @@ export const users = sqliteTable(
   phoneHint: text(),
   deletedAt: integer({ mode: "timestamp" }), // Konto gelöscht (anonymisiert); phoneHash bleibt für den Bewertungsstand
   },
-  // eine Nummer gehört höchstens einem AKTIVEN Konto
-  (t) => [uniqueIndex("users_phone_active").on(t.phoneHash).where(sql`${t.deletedAt} is null`)],
+  (t) => [
+    uniqueIndex("users_phone_active").on(t.phoneHash).where(sql`${t.deletedAt} is null`), // eine Nummer, höchstens ein AKTIVES Konto
+    index("users_phone").on(t.phoneHash),
+    index("users_role").on(t.role, t.deletedAt),
+    check("users_max_per_day", sql`${t.maxPerDay} is null or ${t.maxPerDay} between 1 and 50`),
+  ],
 );
 
 export const requests = sqliteTable(
@@ -39,6 +43,7 @@ export const requests = sqliteTable(
     id: integer().primaryKey(),
     customerId: integer().notNull().references(() => users.id),
     craftsmanId: integer().notNull().references(() => users.id),
+    customerPhoneHash: text(), // Nummer des Kunden bei dieser Anfrage – die Bewertung bleibt auch nach einem Wechsel an ihr
     description: text().notNull(),
     urgency: text({ enum: CATEGORIES }).notNull(), // aus den Wunschzeiten abgeleitet (urgencyOf) oder Notfall
     urgencyRating: text({ enum: RATINGS }), // Bewertung der Dringlichkeit durch den Handwerker
@@ -53,7 +58,12 @@ export const requests = sqliteTable(
     chosenOptionId: integer(),
     cancelledAt: integer({ mode: "timestamp" }), // vom Kunden storniert
   },
-  (t) => [index("requests_customer").on(t.customerId), index("requests_craftsman").on(t.craftsmanId)],
+  (t) => [
+    index("requests_customer").on(t.customerId),
+    index("requests_craftsman").on(t.craftsmanId),
+    index("requests_chosen").on(t.chosenOptionId),
+    index("requests_phone").on(t.customerPhoneHash),
+  ],
 );
 
 /** Vorschlag: fester Termin oder Zeitfenster – beides ist start..end. Wunschzeiten des Kunden sind Zeitfenster. */
@@ -69,7 +79,7 @@ export const options = sqliteTable(
     end: integer({ mode: "timestamp" }).notNull(),
     rejected: integer({ mode: "boolean" }).notNull().default(false),
   },
-  (t) => [index("options_request").on(t.requestId)],
+  (t) => [index("options_request").on(t.requestId), check("options_end_after_start", sql`${t.end} > ${t.start}`)],
 );
 
 /** Kalender des Handwerkers: Termine außerhalb der App und Blocker (ganzer Tag, Tagesabschnitt, einzelne Stunden). */
@@ -83,7 +93,7 @@ export const calendarEntries = sqliteTable(
     end: integer({ mode: "timestamp" }).notNull(),
     title: text(),
   },
-  (t) => [index("calendar_craftsman_start").on(t.craftsmanId, t.start)],
+  (t) => [index("calendar_craftsman_start").on(t.craftsmanId, t.start), check("calendar_end_after_start", sql`${t.end} > ${t.start}`)],
 );
 
 /** Fotos zur Anfrage – direkt in der DB, kein Dateispeicher nötig. */

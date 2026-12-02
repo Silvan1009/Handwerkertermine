@@ -15,6 +15,8 @@ import { testCtx } from "./test-ctx";
 import { parseLocal as t } from "./time";
 
 const now = t("2030-01-04T10:00"); // Freitag
+/** `length` Bytes, die mit der PNG-Kennung beginnen (der Inhalt wird geprüft). */
+const png = (length: number) => Uint8Array.from({ length: Math.max(length, 8) }, (_, i) => [137, 80, 78, 71, 13, 10, 26, 10][i] ?? 0);
 const mo = (time: string) => t(`2030-01-07T${time}`);
 const VORMITTAG = { start: mo("08:00"), end: mo("12:00") };
 const NACHMITTAG = { start: mo("12:00"), end: mo("18:00") };
@@ -240,18 +242,18 @@ describe("Anfrage anlegen: alles oder nichts", () => {
 
   it("scheitert das Speichern eines Fotos, gibt es auch keine Anfrage und keine Mail", async () => {
     await ctx.db.run("create trigger kaputt before insert on images begin select raise(abort, 'voll'); end");
-    const foto = new File([new Uint8Array(5)], "a.png", { type: "image/png" });
+    const foto = new File([png(8)], "a.png", { type: "image/png" });
     await expect(createRequest(ctx, kunde, { craftsmanId: hw.id, description: "x", zeiten: [VORMITTAG] }, [foto], now)).rejects.toThrow();
     for (const table of [requests, options, images]) expect(await ctx.db.$count(table)).toBe(0);
     expect(mails).toHaveLength(0);
   });
 
   it("Zeiten und Fotos landen bei der richtigen Anfrage, auch gleichzeitig", async () => {
-    const foto = (n: number) => new File([new Uint8Array(n)], "a.png", { type: "image/png" });
+    const foto = (n: number) => new File([png(n)], "a.png", { type: "image/png" });
     const create = (k: User, zeit: typeof VORMITTAG, n: number) =>
       createRequest(ctx, k, { craftsmanId: hw.id, description: "x", zeiten: [zeit] }, [foto(n)], now);
-    const [r1, r2] = await Promise.all([create(kunde, VORMITTAG, 5), create(andererKunde, NACHMITTAG, 7)]);
-    for (const [r, k, zeit, n] of [[r1, kunde, VORMITTAG, 5], [r2, andererKunde, NACHMITTAG, 7]] as const) {
+    const [r1, r2] = await Promise.all([create(kunde, VORMITTAG, 15), create(andererKunde, NACHMITTAG, 17)]);
+    for (const [r, k, zeit, n] of [[r1, kunde, VORMITTAG, 15], [r2, andererKunde, NACHMITTAG, 17]] as const) {
       const card = await getRequest(ctx, k, r.id);
       expect(card.options).toMatchObject([{ ...zeit, proposedById: k.id }]);
       expect((await loadImage(ctx, k, card.images[0].id)).data.length).toBe(n);
@@ -314,35 +316,60 @@ describe("Vorschläge: mehrere auf einmal, immer genau eine Seite ist dran", () 
 
 describe("Liste: wer dran ist, steht oben", () => {
   it("SQL (Sortierung, Zähler) und turnOf stimmen in allen Zuständen überein", async () => {
-    // jede Kombination: offene/abgelehnte Vorschläge beider Seiten × offen/bestätigt/storniert/beides
+    // jede Kombination: keine/offene/abgelehnte Vorschläge beider Seiten × offen/bestätigt/storniert/beides
     const sides = [[], [false], [true], [true, false]];
-    const ids: number[] = [];
-    for (const byKunde of sides)
-      for (const byHw of sides)
-        for (const extra of [{}, { chosenOptionId: 999 }, { cancelledAt: now }, { chosenOptionId: 999, cancelledAt: now }]) {
-          const [r] = await ctx.db
-            .insert(requests)
-            .values({ customerId: kunde.id, craftsmanId: hw.id, description: "x", urgency: "normal", conditions: [], ...extra })
-            .returning();
-          ids.push(r.id);
-          const rows = [...byKunde.map((rejected) => [kunde, rejected] as const), ...byHw.map((rejected) => [hw, rejected] as const)];
-          if (rows.length)
-            await ctx.db.insert(options).values(rows.map(([u, rejected]) => ({ requestId: r.id, proposedById: u.id, kind: "termin" as const, ...VORMITTAG, rejected })));
-        }
-    for (const user of [kunde, hw]) {
-      const all = (await Promise.all([1, 2, 3, 4].map((p) => listRequests(ctx, user, p)))).flat();
-      expect(all.map((r) => r.id).sort((a, b) => a - b)).toEqual(ids);
-      const rank = all.map((r) => (turnOf(r, user.id) === "du" ? 0 : !r.chosenOptionId && !r.cancelledAt ? 1 : 2));
-      expect(rank).toEqual([...rank].sort()); // erst „du bist dran“, dann offene, dann der Rest – über Seiten hinweg
-      for (const k of [0, 1, 2]) {
-        const group = all.filter((_, i) => rank[i] === k).map((r) => r.id);
-        expect(group.length).toBeGreaterThan(0);
-        expect(group).toEqual([...group].sort((a, b) => b - a)); // jeweils neueste zuerst
-      }
-      expect(await countMyTurn(ctx, user)).toBe(rank.filter((x) => x === 0).length);
-    }
-    for (const user of [andererKunde, andererHw]) expect(await countMyTurn(ctx, user)).toBe(0);
+    await pruefeReihenfolge(sides.flatMap((byKunde) => sides.flatMap((byHw) =>
+      [{}, { chosenOptionId: 999 }, { cancelledAt: now }, { chosenOptionId: 999, cancelledAt: now }].map((extra) => ({
+        extra,
+        zeilen: [
+          ...byKunde.map((rejected) => ({ von: kunde, rejected, kind: "termin" as const, ...VORMITTAG })),
+          ...byHw.map((rejected) => ({ von: hw, rejected, kind: "termin" as const, ...VORMITTAG })),
+        ],
+      })))));
   });
+
+  it("… auch zu jedem Zeitpunkt: vor, genau bei und nach Beginn oder Ende der Vorschläge", async () => {
+    // jede Kombination: höchstens ein Vorschlag je Seite, als Termin oder Zeitfenster, offen oder abgelehnt
+    const arten = [null, ...(["termin", "zeitfenster"] as const).flatMap((kind) => [false, true].map((rejected) => ({ kind, rejected })))];
+    const faelle = arten.flatMap((a) => arten.map((b) => ({
+      extra: {},
+      zeilen: [...(a ? [{ von: kunde, ...a, ...VORMITTAG }] : []), ...(b ? [{ von: hw, ...b, ...NACHMITTAG }] : [])],
+    })));
+    const zeiten = [VORMITTAG.start, VORMITTAG.end, NACHMITTAG.end].flatMap((d) => [-1500, -500, 0, 500].map((ms) => new Date(d.getTime() + ms)));
+    const gezaehlt = await pruefeReihenfolge(faelle, zeiten);
+    expect(new Set(gezaehlt).size).toBeGreaterThan(1); // die Zeit macht wirklich einen Unterschied
+  });
+
+  type Fall = { extra: object; zeilen: { von: User; rejected: boolean; kind: "termin" | "zeitfenster"; start: Date; end: Date }[] };
+  async function pruefeReihenfolge(faelle: Fall[], zeiten = [now]) {
+    const ids: number[] = [];
+    for (const { extra, zeilen } of faelle) {
+      const [r] = await ctx.db
+        .insert(requests)
+        .values({ customerId: kunde.id, craftsmanId: hw.id, description: "x", urgency: "normal", conditions: [], ...extra })
+        .returning();
+      ids.push(r.id);
+      if (zeilen.length) await ctx.db.insert(options).values(zeilen.map(({ von, ...o }) => ({ ...o, requestId: r.id, proposedById: von.id })));
+    }
+    const gezaehlt: number[] = [];
+    for (const at of zeiten)
+      for (const user of [kunde, hw]) {
+        const all = (await Promise.all([1, 2, 3, 4].map((p) => listRequests(ctx, user, p, at)))).flat();
+        expect(all.map((r) => r.id).sort((a, b) => a - b)).toEqual(ids);
+        const rank = all.map((r) => (turnOf(r, user.id, at) === "du" ? 0 : !r.chosenOptionId && !r.cancelledAt ? 1 : 2));
+        expect(rank).toEqual([...rank].sort()); // erst „du bist dran“, dann offene, dann der Rest – über Seiten hinweg
+        for (const k of [0, 1, 2]) {
+          const group = all.filter((_, i) => rank[i] === k).map((r) => r.id);
+          if (zeiten.length === 1) expect(group.length).toBeGreaterThan(0);
+          expect(group).toEqual([...group].sort((a, b) => b - a)); // jeweils neueste zuerst
+        }
+        const n = await countMyTurn(ctx, user, at);
+        expect(n).toBe(rank.filter((x) => x === 0).length);
+        if (user === kunde) gezaehlt.push(n);
+      }
+    for (const user of [andererKunde, andererHw]) expect(await countMyTurn(ctx, user)).toBe(0);
+    return gezaehlt;
+  }
 });
 
 /** Zählt die teuren Schritte: wie oft dayKey einen Tag berechnet. Anders als eine Zeitmessung unabhängig von Rechner und Last. */
@@ -493,7 +520,7 @@ describe("Antwort-Link aus der Mail", () => {
   });
 
   it("Option und Foto müssen zur Anfrage des Links gehören", async () => {
-    const foto = new File([new Uint8Array(5)], "a.png", { type: "image/png" });
+    const foto = new File([png(8)], "a.png", { type: "image/png" });
     const [r1, r2] = [await anfrage(), await anfrage()];
     const r3 = await createRequest(ctx, kunde, { craftsmanId: hw.id, description: "x", zeiten: [VORMITTAG] }, [foto], now);
     const [o2] = await propose(hw, r2.id, termin("08:00", "09:00"));

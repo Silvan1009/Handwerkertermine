@@ -32,6 +32,15 @@ it("Kunde: PLZ und Ort optional, Gewerk wird ignoriert", async () => {
   expect(await load(kunde)).toMatchObject({ name: "Karla", plz: null, ort: null });
 });
 
+it("Zeilenumbrüche in Name, Gewerk oder Ort werden abgelehnt (die Texte stehen in Mails)", async () => {
+  const ok = { name: "H", trade: "Maler", plz: "10115", ort: "Berlin" };
+  const vorher = await load(handwerker);
+  for (const feld of ["name", "trade", "ort"])
+    for (const bad of ["A\nB", "A\rB", "A\r\n"])
+      await expect(updateProfile(ctx, handwerker, { ...ok, [feld]: bad })).rejects.toThrow("Keine Zeilenumbrüche");
+  expect(await load(handwerker)).toEqual(vorher);
+});
+
 it("Validierung: Name, Gewerk (Handwerker), PLZ, Ort", async () => {
   const ok = { name: "H", trade: "Maler", plz: "10115", ort: "Berlin" };
   await expect(updateProfile(ctx, handwerker, { ...ok, name: "  " })).rejects.toThrow("Name fehlt");

@@ -1,7 +1,7 @@
 import { CATEGORY_LABELS } from "../availability";
 import { RATINGS } from "../db/schema";
 import { formatConditions } from "../pricing";
-import { canCancel, isDone, statusOf, turnOf, type RequestCard, type User } from "../requests";
+import { canCancel, isDone, isLive, statusOf, turnOf, type RequestCard, type User } from "../requests";
 import type { CardTimes } from "../slots";
 import { formatLocal as time, formatRange } from "../time";
 import { APPEALABLE, RATING_LABELS, RESTRICTED, appealDeadline, type Standing } from "../urgency";
@@ -89,7 +89,7 @@ function Terminwahl({ r, user, times, answerKey }: Props) {
   const isKunde = user.role === "kunde";
   const other = isKunde ? "Handwerker" : "Kunde";
   const now = new Date();
-  const fromOther = r.options.filter((o) => !o.rejected && o.proposedById !== user.id);
+  const fromOther = r.options.filter((o) => isLive(o, r.customerId, now) && o.proposedById !== user.id);
   const hidden = (
     <>
       <input type="hidden" name="requestId" value={r.id} />
@@ -221,7 +221,7 @@ function Bewertung({ r, isKunde, locked }: { r: RequestCard; isKunde: boolean; l
           <button name="decision" value="bestaetigt">Bewertung bestätigen</button>
         </form>
       )}
-      {isKunde && !r.appeal && r.urgencyRating && APPEALABLE.includes(r.urgencyRating) && (
+      {isKunde && !r.appeal && r.urgencyRating && APPEALABLE.includes(r.urgencyRating) && !r.craftsman.deletedAt && (
         <form action={a.appealAction} className="einspruch">
           <input type="hidden" name="requestId" value={r.id} />
           <label className="feld">

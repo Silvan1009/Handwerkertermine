@@ -54,16 +54,13 @@ export default async function Kalender({ searchParams }: { searchParams: Promise
   const tagRange = dayRange(tag);
   const monthFrom = dayRange(days[0])[0];
   const monthTo = dayRange(days[count - 1])[1];
-  // Ein Abruf für Monat und gewählten Tag (der Tag kann außerhalb des angezeigten Monats liegen)
-  const items = await calendarItems(
-    ctx, user.id,
-    new Date(Math.min(monthFrom.getTime(), tagRange[0].getTime())),
-    new Date(Math.max(monthTo.getTime(), tagRange[1].getTime())),
-  );
+  const items = await calendarItems(ctx, user.id, monthFrom, monthTo);
+  // Liegt der gewählte Tag außerhalb des Monats, wird er extra geladen – nicht der ganze Zeitraum dazwischen
+  const around = tag.startsWith(monat) ? items : await calendarItems(ctx, user.id, ...tagRange);
   const perDay = new Map<string, number>(); // Termine (App + extern) zählen am Tag ihres Beginns – wie die Kapazitätsprüfung
   for (const i of items) if (i.kind !== "blocker") perDay.set(dayKey(i.start), (perDay.get(dayKey(i.start)) ?? 0) + 1);
   const max = user.maxPerDay;
-  const dayItems = items.filter((i) => overlaps(i, tagRange));
+  const dayItems = around.filter((i) => overlaps(i, tagRange));
 
   const monthLabel = first.toLocaleDateString("de-DE", { timeZone: "UTC", month: "long", year: "numeric" });
   const tagLabel = utc(tag).toLocaleDateString("de-DE", { timeZone: "UTC", weekday: "long", day: "2-digit", month: "2-digit", year: "numeric" });
